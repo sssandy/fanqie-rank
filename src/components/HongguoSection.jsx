@@ -50,6 +50,7 @@ function DramaPoster({ drama, size = 'list' }) {
         src={drama.cover}
         alt={drama.title}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className={cls}
@@ -112,7 +113,7 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
       if (queryText) params.set('q', queryText);
       params.set('sort', sortBy);
       params.set('page', String(page));
-      params.set('pageSize', '50');
+      params.set('pageSize', '20');
       const res = await fetch(`/api/dramas?${params.toString()}`);
       if (!res.ok) throw new Error('获取短剧榜单失败');
       const data = await res.json();

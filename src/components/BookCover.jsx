@@ -52,6 +52,7 @@ export default function BookCover({
         src={coverUrl}
         alt={title}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
         className={`shrink-0 object-cover bg-zinc-100 ring-1 ring-zinc-200/70 ${imgDims}`}

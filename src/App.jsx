@@ -220,7 +220,7 @@ export default function App() {
       if (queryText) params.set('q', queryText);
       params.set('sort', sortBy);
       params.set('page', String(page));
-      params.set('pageSize', '50');
+      params.set('pageSize', '20');
 
       const res = await fetch(`/api/novels?${params.toString()}`);
       if (!res.ok) throw new Error('获取榜单数据失败');

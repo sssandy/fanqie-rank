@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { initializeApp as initializeAdminApp, getApps } from 'firebase-admin/app';
@@ -38,6 +39,27 @@ const db = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
+
+// Built-in gzip compression for API JSON & static assets (no external dependency)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip')) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const raw = Buffer.from(JSON.stringify(body), 'utf-8');
+    if (raw.length < 1024) {
+      return origJson(body);
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    const gz = zlib.gzipSync(raw, { level: 6 });
+    res.setHeader('Content-Length', String(gz.length));
+    return res.end(gz);
+  };
+  next();
+});
 
 const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim();
 const MIN_LIST_RATING = 9.0;
@@ -115,46 +137,92 @@ function normalizeCategory(raw) {
   return '轻小说';
 }
 
-// In-memory cache to protect Firestore free-tier read quotas
+// In-memory cache + /tmp warm cache to protect Firestore free-tier read quotas & eliminate cold latency
+const TMP_NOVELS_CACHE = '/tmp/novels_cache.json';
 let cacheNovels = null;
 let cacheTimestamp = 0;
-const CACHE_TTL_MS = 10 * 60_000;
+let inflightNovelsFetch = null;
+const CACHE_TTL_MS = 6 * 60 * 60_000; // 6 hours (refreshed on write/review/admin action)
 
 function isQuotaError(err) {
   return err?.code === 8 || /quota exceeded|resource_exhausted/i.test(String(err?.message || err?.details || ''));
 }
 
 function invalidateCache() {
-  cacheNovels = null;
   cacheTimestamp = 0;
+}
+
+async function fetchNovelsFromFirestore() {
+  if (inflightNovelsFetch) return inflightNovelsFetch;
+  inflightNovelsFetch = (async () => {
+    try {
+      const snap = await db.collection('novels').get();
+      let docs;
+      if (!snap.empty) {
+        docs = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      } else {
+        await ensureSeeded();
+        const seededSnap = await db.collection('novels').get();
+        docs = seededSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      }
+      cacheNovels = docs;
+      cacheTimestamp = Date.now();
+      try {
+        fs.writeFileSync(TMP_NOVELS_CACHE, JSON.stringify(docs));
+      } catch {
+        // ignore tmp write errors
+      }
+      return docs;
+    } catch (err) {
+      if (isQuotaError(err)) {
+        // Never downgrade an existing richer in-memory cache
+        if (cacheNovels && cacheNovels.length > 0) {
+          console.warn('Firestore read quota exceeded during refresh; keeping existing in-memory cache.');
+          cacheTimestamp = Date.now();
+          return cacheNovels;
+        }
+        // Try /tmp warm cache next
+        if (fs.existsSync(TMP_NOVELS_CACHE)) {
+          try {
+            const tmpDocs = JSON.parse(fs.readFileSync(TMP_NOVELS_CACHE, 'utf-8'));
+            if (Array.isArray(tmpDocs) && tmpDocs.length > 0) {
+              console.warn('Firestore read quota exceeded; serving /tmp warm cache.');
+              cacheNovels = tmpDocs;
+              cacheTimestamp = Date.now();
+              return cacheNovels;
+            }
+          } catch {
+            // fall through to bundled snapshot
+          }
+        }
+        if (NOVELS_SNAPSHOT.length > 0) {
+          console.warn('Firestore read quota exceeded; serving novels_snapshot.json fallback.');
+          cacheNovels = NOVELS_SNAPSHOT;
+          cacheTimestamp = Date.now();
+          return cacheNovels;
+        }
+      }
+      throw err;
+    } finally {
+      inflightNovelsFetch = null;
+    }
+  })();
+  return inflightNovelsFetch;
 }
 
 async function getAllNovelsCached() {
   const now = Date.now();
-  if (cacheNovels && now - cacheTimestamp < CACHE_TTL_MS) {
-    return cacheNovels;
-  }
-  try {
-    const snap = await db.collection('novels').get();
-    if (!snap.empty) {
-      cacheNovels = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-      cacheTimestamp = now;
+  if (cacheNovels && cacheNovels.length > 0) {
+    if (now - cacheTimestamp < CACHE_TTL_MS) {
       return cacheNovels;
     }
-    await ensureSeeded();
-    const seededSnap = await db.collection('novels').get();
-    cacheNovels = seededSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
-    cacheTimestamp = now;
+    // Stale-while-revalidate: serve instantly and refresh in background
+    fetchNovelsFromFirestore().catch((err) => {
+      console.warn('Background novels cache refresh failed:', err?.message || err);
+    });
     return cacheNovels;
-  } catch (err) {
-    if (isQuotaError(err) && NOVELS_SNAPSHOT.length > 0) {
-      console.warn('Firestore read quota exceeded; serving novels_snapshot.json fallback.');
-      cacheNovels = NOVELS_SNAPSHOT;
-      cacheTimestamp = now;
-      return cacheNovels;
-    }
-    throw err;
   }
+  return fetchNovelsFromFirestore();
 }
 
 let seedPromise = null;
@@ -417,14 +485,17 @@ app.get('/api/novels', async (req, res) => {
     const start = (safePage - 1) * pageSize;
     const paged = filtered.slice(start, start + pageSize).map((n, idx) => {
       const p = normalizeNovelProvider(n);
+      const rawSummary = String(n.summary || '');
       return {
         ...n,
+        summary: rawSummary.length > 140 ? `${rawSummary.slice(0, 140)}…` : rawSummary,
         provider: p.id,
         providerName: p.name,
         rank: start + idx + 1,
       };
     });
 
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       novels: paged,
       providers,
@@ -923,14 +994,17 @@ app.get('/api/dramas', async (req, res) => {
     const start = (safePage - 1) * pageSize;
     const paged = filtered.slice(start, start + pageSize).map((d, idx) => {
       const p = normalizeDramaProvider(d);
+      const rawIntro = String(d.intro || '');
       return {
         ...d,
+        intro: rawIntro.length > 140 ? `${rawIntro.slice(0, 140)}…` : rawIntro,
         provider: p.id,
         providerName: p.name,
         rank: start + idx + 1,
       };
     });
 
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       dramas: paged,
       providers,
@@ -1086,10 +1160,59 @@ app.post('/api/admin/refresh-cache', verifyBearerToken, requireOwner, (_req, res
   res.json({ ok: true, refreshedAt: new Date().toISOString() });
 });
 
-// Serve built frontend static files
+// Serve built frontend static files with gzip compression & long-term immutable caching for hashed assets
 const distDir = path.join(__dirname, 'dist');
 if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
+  const staticGzipCache = new Map();
+  const MIME_MAP = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json; charset=utf-8',
+  };
+
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!acceptEncoding.includes('gzip')) return next();
+
+    const rel = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
+    const ext = path.extname(rel).toLowerCase();
+    if (!MIME_MAP[ext]) return next();
+
+    const fullPath = path.resolve(distDir, rel);
+    if (!fullPath.startsWith(distDir + path.sep) && fullPath !== path.join(distDir, 'index.html')) {
+      return next();
+    }
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return next();
+
+    let gz = staticGzipCache.get(fullPath);
+    if (!gz) {
+      gz = zlib.gzipSync(fs.readFileSync(fullPath), { level: 6 });
+      staticGzipCache.set(fullPath, gz);
+    }
+    res.setHeader('Content-Type', MIME_MAP[ext]);
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (req.path.startsWith('/assets/')) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=60');
+    }
+    res.setHeader('Content-Length', String(gz.length));
+    return res.end(gz);
+  });
+
+  app.use(
+    express.static(distDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    })
+  );
   app.get('*', (req, res) => {
     if (req.path.startsWith('/api/')) {
       return res.status(404).json({ error: 'API not found' });
