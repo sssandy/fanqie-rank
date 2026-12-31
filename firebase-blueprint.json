@@ -1,0 +1,70 @@
+{
+  "entities": {
+    "Novel": {
+      "title": "Novel",
+      "description": "A Fanqie Novel book entry on the absolute rating leaderboard.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 80 },
+        "author": { "type": "string", "maxLength": 50 },
+        "category": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["已完结", "连载中"] },
+        "wordCountWan": { "type": "number", "description": "Word count in 10k Chinese characters (万字)." },
+        "rating": { "type": "number", "description": "Absolute Fanqie baseline / displayed rating (0-10)." },
+        "ratingCount": { "type": "number", "description": "Number of ratings contributing to the baseline rating." },
+        "readersWan": { "type": "number", "description": "Active readers in 10k (万在读)." },
+        "communitySum": { "type": "number", "description": "Sum of community ratings submitted on this site." },
+        "communityCount": { "type": "number", "description": "Count of community ratings submitted on this site." },
+        "effectiveRating": { "type": "number", "description": "Computed combined absolute rating (0-10) used for sorting." },
+        "summary": { "type": "string", "maxLength": 400 },
+        "tags": { "type": "array", "description": "Short descriptive tags." },
+        "coverTone": { "type": "string", "maxLength": 30 },
+        "isPeak": { "type": "boolean", "description": "Whether featured on Fanqie Peak List." },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["title", "author", "category", "status", "rating", "ratingCount", "effectiveRating", "summary"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "A user's rating and short review for a novel.",
+      "type": "object",
+      "properties": {
+        "novelId": { "type": "string", "maxLength": 100 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "score": { "type": "number", "description": "Rating from 1.0 to 10.0." },
+        "comment": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["novelId", "ownerId", "score", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "A user's personal saved novel bookmark.",
+      "type": "object",
+      "properties": {
+        "novelId": { "type": "string", "maxLength": 100 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["novelId", "ownerId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/novels/{novelId}": {
+      "schema": "Novel",
+      "description": "Publicly readable catalog of Fanqie novels; mutated exclusively via verified backend API."
+    },
+    "/reviews/{reviewId}": {
+      "schema": "Review",
+      "description": "Publicly readable user ratings and reviews; mutated exclusively via verified backend transaction."
+    },
+    "/bookmarks/{bookmarkId}": {
+      "schema": "Bookmark",
+      "description": "Private per-user bookmarked novels scoped by ownerId."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "wise-hexagon-h3x0l",
+    "production": "wise-hexagon-h3x0l"
+  }
+}

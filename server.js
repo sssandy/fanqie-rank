@@ -1,0 +1,1033 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { initializeApp as initializeAdminApp, getApps } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import { SEED_NOVELS } from './seedData.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const configPath = path.join(__dirname, 'firebase-applet-config.json');
+const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+
+const catalogPath = path.join(__dirname, 'fanqie_radar_catalog.json');
+const RADAR_CATALOG = fs.existsSync(catalogPath)
+  ? JSON.parse(fs.readFileSync(catalogPath, 'utf-8'))
+  : [];
+
+const hongguoPath = path.join(__dirname, 'hongguo_dramas.json');
+const HONGGUO_DATA = fs.existsSync(hongguoPath)
+  ? JSON.parse(fs.readFileSync(hongguoPath, 'utf-8'))
+  : { sourceTotal: 0, snapshotDate: '', dramas: [] };
+const HONGGUO_MAP = new Map((HONGGUO_DATA.dramas || []).map((d) => [d.id, d]));
+
+const novelsSnapshotPath = path.join(__dirname, 'novels_snapshot.json');
+const NOVELS_SNAPSHOT = fs.existsSync(novelsSnapshotPath)
+  ? JSON.parse(fs.readFileSync(novelsSnapshotPath, 'utf-8'))
+  : [];
+
+const adminApp = getApps().length
+  ? getApps()[0]
+  : initializeAdminApp({ projectId: firebaseConfig.projectId });
+
+const adminAuth = getAdminAuth(adminApp);
+const db = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+
+const app = express();
+app.use(express.json({ limit: '5mb' }));
+
+const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim();
+const MIN_LIST_RATING = 9.0;
+
+const ALLOWED_CATEGORIES = new Set([
+  '悬疑脑洞',
+  '都市高武',
+  '玄幻仙侠',
+  '历史穿越',
+  '科幻末世',
+  '现言甜宠',
+  '古言宅斗',
+  '规则怪谈',
+  '轻小说',
+]);
+
+const ALLOWED_TONES = [
+  'crimson',
+  'obsidian',
+  'navy',
+  'emerald',
+  'indigo',
+  'slate',
+  'amber',
+  'teal',
+  'rose',
+  'plum',
+  'orange',
+  'sky',
+  'sage',
+  'bronze',
+  'charcoal',
+  'jade',
+  'cobalt',
+  'burgundy',
+  'terracotta',
+  'forest',
+];
+
+function computeEffectiveRating(baseRating, baseCount, communitySum, communityCount) {
+  const safeBaseRating = Number(baseRating) || 0;
+  const safeBaseCount = Math.max(0, Number(baseCount) || 0);
+  const safeCommSum = Number(communitySum) || 0;
+  const safeCommCount = Math.max(0, Number(communityCount) || 0);
+  const totalCount = safeBaseCount + safeCommCount;
+  if (totalCount <= 0) return 0;
+  const score = (safeBaseRating * safeBaseCount + safeCommSum) / totalCount;
+  return Math.round(score * 100) / 100;
+}
+
+function makeBookKey(title, author) {
+  return `${String(title || '').trim().toLowerCase()}__${String(author || '').trim().toLowerCase()}`;
+}
+
+function pickTone(title) {
+  let hash = 0;
+  const s = String(title || '');
+  for (let i = 0; i < s.length; i += 1) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return ALLOWED_TONES[hash % ALLOWED_TONES.length];
+}
+
+function normalizeCategory(raw) {
+  const s = String(raw || '').trim();
+  if (ALLOWED_CATEGORIES.has(s)) return s;
+  if (/悬疑|脑洞|无限|灵异|推理/.test(s)) return '悬疑脑洞';
+  if (/高武|都市|异能|神明|热血|战神|豪门|职场/.test(s)) return '都市高武';
+  if (/玄幻|仙侠|修仙|武侠|洪荒|东方/.test(s)) return '玄幻仙侠';
+  if (/历史|穿越|架空|大明|三国|科举|朝堂/.test(s)) return '历史穿越';
+  if (/科幻|末世|星际|机甲|赛博|游戏体育/.test(s)) return '科幻末世';
+  if (/现言|甜宠|言情|校园|年代|娱乐|重生|青春|双男主|快穿/.test(s)) return '现言甜宠';
+  if (/古言|宅斗|宫斗|种田|世家|权谋|古风|医术/.test(s)) return '古言宅斗';
+  if (/规则|怪谈|恐怖|诡异|惊悚/.test(s)) return '规则怪谈';
+  return '轻小说';
+}
+
+// In-memory cache to protect Firestore free-tier read quotas
+let cacheNovels = null;
+let cacheTimestamp = 0;
+const CACHE_TTL_MS = 10 * 60_000;
+
+function isQuotaError(err) {
+  return err?.code === 8 || /quota exceeded|resource_exhausted/i.test(String(err?.message || err?.details || ''));
+}
+
+function invalidateCache() {
+  cacheNovels = null;
+  cacheTimestamp = 0;
+}
+
+async function getAllNovelsCached() {
+  const now = Date.now();
+  if (cacheNovels && now - cacheTimestamp < CACHE_TTL_MS) {
+    return cacheNovels;
+  }
+  try {
+    const snap = await db.collection('novels').get();
+    if (!snap.empty) {
+      cacheNovels = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      cacheTimestamp = now;
+      return cacheNovels;
+    }
+    await ensureSeeded();
+    const seededSnap = await db.collection('novels').get();
+    cacheNovels = seededSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+    cacheTimestamp = now;
+    return cacheNovels;
+  } catch (err) {
+    if (isQuotaError(err) && NOVELS_SNAPSHOT.length > 0) {
+      console.warn('Firestore read quota exceeded; serving novels_snapshot.json fallback.');
+      cacheNovels = NOVELS_SNAPSHOT;
+      cacheTimestamp = now;
+      return cacheNovels;
+    }
+    throw err;
+  }
+}
+
+let seedPromise = null;
+async function ensureSeeded() {
+  if (seedPromise) return seedPromise;
+  seedPromise = (async () => {
+    try {
+      const existingSnap = await db.collection('novels').select('title', 'author').get();
+      const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+      const existingKeys = new Set(
+        existingSnap.docs.map((d) => makeBookKey(d.data().title, d.data().author))
+      );
+
+      const now = new Date().toISOString();
+      const toWrite = [];
+
+      // 1. Seed curated high-score books if missing
+      for (const item of SEED_NOVELS) {
+        if ((Number(item.rating) || 0) < MIN_LIST_RATING) continue;
+        if (existingIds.has(item.id)) continue;
+        const key = makeBookKey(item.title, item.author);
+        if (existingKeys.has(key)) continue;
+        toWrite.push({
+          id: item.id,
+          data: {
+            title: item.title,
+            author: item.author,
+            category: item.category,
+            channel: '综合',
+            rankBoard: item.isPeak ? '巅峰榜' : '口碑榜',
+            status: item.status,
+            wordCountWan: item.wordCountWan,
+            rating: item.rating,
+            ratingCount: item.ratingCount,
+            readersWan: item.readersWan,
+            readsCount: Math.round((item.readersWan || 0) * 10000),
+            communitySum: 0,
+            communityCount: 0,
+            effectiveRating: item.rating,
+            hasRating: true,
+            summary: item.summary,
+            tags: item.tags,
+            coverTone: item.coverTone,
+            isPeak: Boolean(item.isPeak),
+            url: `https://fanqienovel.com/search/${encodeURIComponent(item.title)}`,
+            source: '精选参考评分',
+            createdBy: 'seed',
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        existingKeys.add(makeBookKey(item.title, item.author));
+      }
+
+      // 2. Seed 740 real books from fanqie-radar open snapshot (honest: no fabricated ratings!)
+      for (const item of RADAR_CATALOG) {
+        if (existingIds.has(item.id)) continue;
+        const key = makeBookKey(item.title, item.author);
+        if (existingKeys.has(key)) continue;
+        toWrite.push({
+          id: item.id,
+          data: {
+            ...item,
+            createdBy: 'seed_radar',
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        existingKeys.add(key);
+      }
+
+      if (toWrite.length > 0) {
+        const CHUNK = 400;
+        for (let i = 0; i < toWrite.length; i += CHUNK) {
+          const batch = db.batch();
+          for (const entry of toWrite.slice(i, i + CHUNK)) {
+            batch.set(db.collection('novels').doc(entry.id), entry.data);
+          }
+          await batch.commit();
+        }
+        invalidateCache();
+        console.log(`Seeded ${toWrite.length} Fanqie novels into Firestore.`);
+      }
+    } catch (err) {
+      seedPromise = null;
+      console.error('Seed error:', err);
+      throw err;
+    }
+  })();
+  return seedPromise;
+}
+
+async function verifyBearerToken(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: '请先登录后再操作' });
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return res.status(401).json({ error: '无效的登录凭证' });
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    req.user = decoded;
+    return next();
+  } catch {
+    return res.status(401).json({ error: '登录已过期，请重新登录' });
+  }
+}
+
+function requireOwner(req, res, next) {
+  if (!OWNER_EMAIL || !req.user || req.user.email !== OWNER_EMAIL || !req.user.email_verified) {
+    return res.status(403).json({ error: '仅管理员账号可使用批量导入功能' });
+  }
+  return next();
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.get('/api/novels', async (req, res) => {
+  try {
+    const allNovels = await getAllNovelsCached();
+
+    const ratedNovels = allNovels.filter(
+      (n) => (Number(n.effectiveRating) || 0) >= MIN_LIST_RATING
+    );
+    const totalAllCount = allNovels.length;
+    const totalRatedCount = ratedNovels.length;
+    const avgRating =
+      totalRatedCount > 0
+        ? Math.round(
+            (ratedNovels.reduce((s, n) => s + (Number(n.effectiveRating) || 0), 0) /
+              totalRatedCount) *
+              100
+          ) / 100
+        : 0;
+    const completedCount = allNovels.filter((n) => n.status === '已完结').length;
+    const peakCount = allNovels.filter((n) => n.isPeak).length;
+    const totalReviews = allNovels.reduce((s, n) => s + (Number(n.communityCount) || 0), 0);
+
+    // View mode: 'all' (unified library, default) | 'rated' (strict >= 9.0)
+    const view = String(req.query.view || 'all').trim();
+    const category = String(req.query.category || '全部').trim();
+    const channel = String(req.query.channel || '全部').trim();
+    const status = String(req.query.status || '全部').trim();
+    const minRating = Number(req.query.minRating || (view === 'rated' ? MIN_LIST_RATING : 0));
+    const minWordsRaw = Number(req.query.minWords);
+    const minWords = Number.isFinite(minWordsRaw) && minWordsRaw > 0 ? minWordsRaw : 0;
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const sort = String(req.query.sort || 'rating').trim();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '50'), 10) || 50));
+
+    const PUBLISHED_ORIG_CATS = new Set([
+      '精品小说', '文学经典', '历史', '影视小说', '个人成长',
+      '心理', '传记', '科普', '社科', '经管', '童书',
+      '散文', '诗歌', '古典文学', '外国文学', '纪实', '艺术', '哲学',
+    ]);
+    const isPublishedBook = (n) => {
+      if (n.isPublished === true) return true;
+      if (n.rankBoard === '精品小说榜') return true;
+      if (PUBLISHED_ORIG_CATS.has(String(n.origCategory || '').trim())) return true;
+      const tags = Array.isArray(n.tags) ? n.tags : [];
+      return tags.some((t) => ['出版', '精品小说', '文学经典'].includes(String(t || '').trim()));
+    };
+
+    const webOnly = req.query.webOnly === 'true' || req.query.webOnly === '1';
+
+    let filtered = view === 'rated' ? [...ratedNovels] : [...allNovels];
+
+    if (webOnly) {
+      filtered = filtered.filter((n) => !isPublishedBook(n));
+    }
+    if (category && category !== '全部') {
+      filtered = filtered.filter((n) => n.category === category);
+    }
+    if (channel && channel !== '全部') {
+      filtered = filtered.filter((n) => n.channel === channel);
+    }
+    if (status && status !== '全部') {
+      filtered = filtered.filter((n) => n.status === status);
+    }
+    if (minRating > 0) {
+      filtered = filtered.filter((n) => (Number(n.effectiveRating) || 0) >= minRating);
+    }
+    if (minWords > 0) {
+      filtered = filtered.filter((n) => (Number(n.wordCountWan) || 0) > minWords);
+    }
+    if (q) {
+      filtered = filtered.filter((n) => {
+        const hay = `${n.title || ''} ${n.author || ''} ${n.category || ''} ${n.origCategory || ''} ${(n.tags || []).join(' ')}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    filtered.sort((a, b) => {
+      const ra = Number(a.effectiveRating) || 0;
+      const rb = Number(b.effectiveRating) || 0;
+      const readsA = Number(a.readsCount) || Math.round((Number(a.readersWan) || 0) * 10000);
+      const readsB = Number(b.readsCount) || Math.round((Number(b.readersWan) || 0) * 10000);
+      if (sort === 'ratingCount') {
+        const ca = (Number(a.ratingCount) || 0) + (Number(a.communityCount) || 0);
+        const cb = (Number(b.ratingCount) || 0) + (Number(b.communityCount) || 0);
+        return cb - ca || rb - ra || readsB - readsA;
+      }
+      if (sort === 'readers') {
+        return readsB - readsA || rb - ra;
+      }
+      if (sort === 'wordCount') {
+        return (Number(b.wordCountWan) || 0) - (Number(a.wordCountWan) || 0) || rb - ra || readsB - readsA;
+      }
+      // Default: strict absolute rating descending, tie-break by rating count then reads
+      if (Math.abs(rb - ra) > 1e-9) return rb - ra;
+      const ca = (Number(a.ratingCount) || 0) + (Number(a.communityCount) || 0);
+      const cb = (Number(b.ratingCount) || 0) + (Number(b.communityCount) || 0);
+      return cb - ca || readsB - readsA;
+    });
+
+    const filteredTotal = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    const paged = filtered.slice(start, start + pageSize).map((n, idx) => ({
+      ...n,
+      rank: start + idx + 1,
+    }));
+
+    res.json({
+      novels: paged,
+      pagination: {
+        page: safePage,
+        pageSize,
+        filteredTotal,
+        totalPages,
+      },
+      stats: {
+        totalCount: totalRatedCount,
+        totalAllCount,
+        avgRating,
+        completedCount,
+        peakCount,
+        totalReviews,
+      },
+    });
+  } catch (err) {
+    console.error('GET /api/novels error:', err);
+    res.status(500).json({ error: '读取榜单失败，请稍后重试' });
+  }
+});
+
+app.get('/api/novels/:id', async (req, res) => {
+  try {
+    await ensureSeeded();
+    const novelId = String(req.params.id || '').trim();
+    if (!novelId || novelId.length > 100) {
+      return res.status(400).json({ error: '无效的作品 ID' });
+    }
+    const doc = await db.collection('novels').doc(novelId).get();
+    if (!doc.exists) {
+      return res.status(404).json({ error: '未找到该作品' });
+    }
+    const reviewsSnap = await db.collection('reviews').where('novelId', '==', novelId).get();
+    const reviews = reviewsSnap.docs
+      .map((r) => ({ id: r.id, ...r.data() }))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    res.json({ novel: { id: doc.id, ...doc.data() }, reviews });
+  } catch (err) {
+    console.error('GET /api/novels/:id error:', err);
+    res.status(500).json({ error: '读取作品详情失败' });
+  }
+});
+
+app.post('/api/novels', verifyBearerToken, async (req, res) => {
+  try {
+    await ensureSeeded();
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    const author = String(body.author || '').trim();
+    const category = normalizeCategory(body.category);
+    const status = body.status === '连载中' ? '连载中' : '已完结';
+    const wordCountWan = Number(body.wordCountWan || 0);
+    const rating = Number(body.rating);
+    const ratingCount = Math.max(1, Math.round(Number(body.ratingCount || 1000)));
+    const readersWan = Math.max(0, Number(body.readersWan || 0));
+    const summary = String(body.summary || '').trim();
+    const rawTags = Array.isArray(body.tags)
+      ? body.tags
+      : String(body.tags || '')
+          .split(/[，,/\s]+/)
+          .filter(Boolean);
+    const tags = rawTags
+      .map((t) => String(t).trim().slice(0, 12))
+      .filter(Boolean)
+      .slice(0, 4);
+
+    if (!title || title.length > 80) {
+      return res.status(400).json({ error: '请填写书名（不超过 80 字）' });
+    }
+    if (!author || author.length > 50) {
+      return res.status(400).json({ error: '请填写作者名（不超过 50 字）' });
+    }
+    if (!Number.isFinite(rating) || rating < MIN_LIST_RATING || rating > 10) {
+      return res.status(400).json({ error: '本榜仅收录 9.0 ~ 10.0 分的作品' });
+    }
+    if (!summary || summary.length > 400) {
+      return res.status(400).json({ error: '请填写简介（不超过 400 字）' });
+    }
+    if (!Number.isFinite(wordCountWan) || wordCountWan < 0 || wordCountWan > 10000) {
+      return res.status(400).json({ error: '字数填写有误' });
+    }
+
+    const now = new Date().toISOString();
+    const cleanRating = Math.round(rating * 100) / 100;
+    const tone = pickTone(title);
+    const ref = db.collection('novels').doc();
+    const payload = {
+      title,
+      author,
+      category,
+      channel: '综合',
+      rankBoard: body.isPeak ? '巅峰榜' : '推荐',
+      status,
+      wordCountWan: Math.round(wordCountWan),
+      rating: cleanRating,
+      ratingCount,
+      readersWan: Math.round(readersWan),
+      readsCount: Math.round(readersWan * 10000),
+      communitySum: 0,
+      communityCount: 0,
+      effectiveRating: cleanRating,
+      hasRating: true,
+      summary,
+      tags: tags.length ? tags : [category],
+      coverTone: tone,
+      isPeak: Boolean(body.isPeak),
+      url: `https://fanqienovel.com/search/${encodeURIComponent(title)}`,
+      source: '读者投稿',
+      createdBy: req.user.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await ref.set(payload);
+    invalidateCache();
+    res.status(201).json({ novel: { id: ref.id, ...payload } });
+  } catch (err) {
+    console.error('POST /api/novels error:', err);
+    res.status(500).json({ error: '添加作品失败，请稍后重试' });
+  }
+});
+
+app.post('/api/novels/batch', verifyBearerToken, requireOwner, async (req, res) => {
+  try {
+    await ensureSeeded();
+    const items = Array.isArray(req.body?.novels) ? req.body.novels : null;
+    if (!items || items.length === 0) {
+      return res.status(400).json({ error: '请提供非空的 novels 数组' });
+    }
+    if (items.length > 400) {
+      return res.status(400).json({ error: '单次最多导入 400 本书，请分批上传' });
+    }
+
+    const existingSnap = await db.collection('novels').get();
+    const existingByKey = new Map();
+    for (const doc of existingSnap.docs) {
+      const d = doc.data();
+      existingByKey.set(makeBookKey(d.title, d.author), { id: doc.id, data: d });
+    }
+
+    const now = new Date().toISOString();
+    const batch = db.batch();
+    let inserted = 0;
+    let updated = 0;
+    let skippedLowRating = 0;
+    let skippedInvalid = 0;
+
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') {
+        skippedInvalid += 1;
+        continue;
+      }
+      const title = String(raw.title || '').trim().slice(0, 80);
+      const author = String(raw.author || '').trim().slice(0, 50);
+      const rating = Number(raw.rating);
+      if (!title || !author || !Number.isFinite(rating) || rating > 10 || rating < 0) {
+        skippedInvalid += 1;
+        continue;
+      }
+      if (rating < MIN_LIST_RATING) {
+        skippedLowRating += 1;
+        continue;
+      }
+
+      const cleanRating = Math.round(rating * 100) / 100;
+      const category = normalizeCategory(raw.category);
+      const status = String(raw.status || '').includes('连载') ? '连载中' : '已完结';
+      const wordCountWan = Math.max(0, Math.round(Number(raw.wordCountWan || 0)));
+      const ratingCount = Math.max(1, Math.round(Number(raw.ratingCount || 1000)));
+      const readersWan = Math.max(0, Number(raw.readersWan || 0));
+      const summary = String(raw.summary || '暂无简介').trim().slice(0, 400);
+      const rawTags = Array.isArray(raw.tags)
+        ? raw.tags
+        : String(raw.tags || '')
+            .split(/[，,/\s]+/)
+            .filter(Boolean);
+      const tags = rawTags
+        .map((t) => String(t).trim().slice(0, 12))
+        .filter(Boolean)
+        .slice(0, 4);
+
+      const key = makeBookKey(title, author);
+      const existing = existingByKey.get(key);
+      if (existing) {
+        const ref = db.collection('novels').doc(existing.id);
+        const commSum = Number(existing.data.communitySum) || 0;
+        const commCount = Number(existing.data.communityCount) || 0;
+        const effectiveRating = computeEffectiveRating(cleanRating, ratingCount, commSum, commCount);
+        batch.update(ref, {
+          category,
+          status,
+          wordCountWan: wordCountWan || existing.data.wordCountWan || 0,
+          rating: cleanRating,
+          ratingCount,
+          readersWan: readersWan || existing.data.readersWan || 0,
+          readsCount: Math.round((readersWan || existing.data.readersWan || 0) * 10000),
+          effectiveRating,
+          hasRating: true,
+          summary: summary === '暂无简介' ? existing.data.summary || summary : summary,
+          tags: tags.length ? tags : existing.data.tags || [category],
+          isPeak: Boolean(raw.isPeak ?? existing.data.isPeak),
+          updatedAt: now,
+        });
+        updated += 1;
+      } else {
+        const ref = db.collection('novels').doc();
+        const docData = {
+          title,
+          author,
+          category,
+          channel: '综合',
+          rankBoard: raw.isPeak ? '巅峰榜' : '批量导入',
+          status,
+          wordCountWan,
+          rating: cleanRating,
+          ratingCount,
+          readersWan,
+          readsCount: Math.round(readersWan * 10000),
+          communitySum: 0,
+          communityCount: 0,
+          effectiveRating: cleanRating,
+          hasRating: true,
+          summary,
+          tags: tags.length ? tags : [category],
+          coverTone: pickTone(title),
+          isPeak: Boolean(raw.isPeak),
+          url: String(raw.url || `https://fanqienovel.com/search/${encodeURIComponent(title)}`),
+          source: '批量导入',
+          createdBy: req.user.uid,
+          createdAt: now,
+          updatedAt: now,
+        };
+        batch.set(ref, docData);
+        existingByKey.set(key, { id: ref.id, data: docData });
+        inserted += 1;
+      }
+    }
+
+    if (inserted + updated > 0) {
+      await batch.commit();
+      invalidateCache();
+    }
+
+    res.json({
+      ok: true,
+      inserted,
+      updated,
+      skippedLowRating,
+      skippedInvalid,
+      totalInDatabase: existingByKey.size,
+    });
+  } catch (err) {
+    console.error('POST /api/novels/batch error:', err);
+    res.status(500).json({ error: '批量导入失败，请检查数据格式' });
+  }
+});
+
+app.post('/api/novels/:id/reviews', verifyBearerToken, async (req, res) => {
+  try {
+    await ensureSeeded();
+    const novelId = String(req.params.id || '').trim();
+    const score = Number(req.body?.score);
+    const comment = String(req.body?.comment || '').trim().slice(0, 300);
+
+    if (!novelId || novelId.length > 100) {
+      return res.status(400).json({ error: '无效的作品 ID' });
+    }
+    if (!Number.isFinite(score) || score < 1 || score > 10) {
+      return res.status(400).json({ error: '评分必须在 1.0 到 10.0 之间' });
+    }
+    const cleanScore = Math.round(score * 10) / 10;
+    const uid = req.user.uid;
+    const authorName = String(req.user.name || req.user.email?.split('@')[0] || '书友').slice(0, 60);
+    const now = new Date().toISOString();
+
+    const novelRef = db.collection('novels').doc(novelId);
+    const reviewRef = db.collection('reviews').doc(`${novelId}_${uid}`);
+
+    const result = await db.runTransaction(async (tx) => {
+      const novelDoc = await tx.get(novelRef);
+      if (!novelDoc.exists) {
+        return { notFound: true };
+      }
+      const reviewDoc = await tx.get(reviewRef);
+      const data = novelDoc.data();
+      let communitySum = Number(data.communitySum) || 0;
+      let communityCount = Number(data.communityCount) || 0;
+
+      if (reviewDoc.exists) {
+        const prevScore = Number(reviewDoc.data().score) || 0;
+        communitySum = communitySum - prevScore + cleanScore;
+      } else {
+        communitySum += cleanScore;
+        communityCount += 1;
+      }
+
+      const effectiveRating = computeEffectiveRating(
+        data.rating,
+        data.ratingCount,
+        communitySum,
+        communityCount
+      );
+
+      const reviewPayload = {
+        novelId,
+        ownerId: uid,
+        authorName,
+        score: cleanScore,
+        comment,
+        updatedAt: now,
+      };
+
+      tx.set(reviewRef, reviewPayload);
+      tx.update(novelRef, {
+        communitySum,
+        communityCount,
+        effectiveRating,
+        hasRating: effectiveRating > 0,
+        updatedAt: now,
+      });
+
+      return {
+        novel: {
+          id: novelRef.id,
+          ...data,
+          communitySum,
+          communityCount,
+          effectiveRating,
+          hasRating: effectiveRating > 0,
+          updatedAt: now,
+        },
+        review: { id: reviewRef.id, ...reviewPayload },
+      };
+    });
+
+    if (result.notFound) {
+      return res.status(404).json({ error: '未找到该作品' });
+    }
+
+    invalidateCache();
+    res.json(result);
+  } catch (err) {
+    console.error('POST /api/novels/:id/reviews error:', err);
+    res.status(500).json({ error: '提交评分失败，请稍后重试' });
+  }
+});
+
+// ---- Hongguo Short Drama leaderboard routes (reuses audited `reviews` collection with hg_ prefix) ----
+let dramaAggCache = null;
+let dramaAggTimestamp = 0;
+
+function invalidateDramaCache() {
+  dramaAggCache = null;
+  dramaAggTimestamp = 0;
+}
+
+async function getDramaAggregates() {
+  const now = Date.now();
+  if (dramaAggCache && now - dramaAggTimestamp < CACHE_TTL_MS) {
+    return dramaAggCache;
+  }
+  try {
+    const snap = await db
+      .collection('reviews')
+      .where('novelId', '>=', 'hg_')
+      .where('novelId', '<', 'hg`')
+      .get();
+    const agg = new Map();
+    for (const doc of snap.docs) {
+      const r = doc.data();
+      const dramaId = String(r.novelId || '').slice(3);
+      if (!dramaId) continue;
+      const prev = agg.get(dramaId) || { sum: 0, count: 0 };
+      prev.sum += Number(r.score) || 0;
+      prev.count += 1;
+      agg.set(dramaId, prev);
+    }
+    dramaAggCache = agg;
+    dramaAggTimestamp = now;
+    return agg;
+  } catch (err) {
+    if (isQuotaError(err)) {
+      console.warn('Firestore read quota exceeded on drama reviews; serving base catalog scores.');
+      dramaAggCache = new Map();
+      dramaAggTimestamp = now;
+      return dramaAggCache;
+    }
+    throw err;
+  }
+}
+
+function decorateDrama(base, aggMap) {
+  const a = aggMap.get(base.id) || { sum: 0, count: 0 };
+  const baseRating = Number(base.rating) || 0;
+  const baseCount = Number(base.ratingCount) || 0;
+  const totalCount = baseCount + a.count;
+  const effectiveRating =
+    totalCount > 0
+      ? Math.round(((baseRating * baseCount + a.sum) / totalCount) * 100) / 100
+      : 0;
+  return {
+    ...base,
+    effectiveRating,
+    ratingCount: totalCount,
+    communityCount: a.count,
+    hasRating: effectiveRating > 0,
+  };
+}
+
+app.get('/api/dramas', async (req, res) => {
+  try {
+    const aggMap = await getDramaAggregates();
+    const allDramas = (HONGGUO_DATA.dramas || []).map((d) => decorateDrama(d, aggMap));
+    const ratedDramas = allDramas.filter((d) => d.effectiveRating >= MIN_LIST_RATING);
+    const totalCount = ratedDramas.length;
+    const avgRating =
+      totalCount > 0
+        ? Math.round((ratedDramas.reduce((s, d) => s + d.effectiveRating, 0) / totalCount) * 100) / 100
+        : 0;
+    const totalReviews = allDramas.reduce((s, d) => s + (d.communityCount || 0), 0);
+
+    const category = String(req.query.category || '全部').trim();
+    const minRating = Number(req.query.minRating || 0);
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const sort = String(req.query.sort || 'rating').trim();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '50'), 10) || 50));
+
+    let filtered = allDramas;
+    if (category && category !== '全部') {
+      filtered = filtered.filter((d) => d.category === category);
+    }
+    if (minRating > 0) {
+      filtered = filtered.filter((d) => d.effectiveRating >= minRating);
+    }
+    if (q) {
+      filtered = filtered.filter((d) => {
+        const hay = `${d.title || ''} ${d.category || ''} ${(d.tags || []).join(' ')} ${(d.cast || []).join(' ')} ${d.intro || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    filtered.sort((a, b) => {
+      if (sort === 'peakHot') {
+        return (b.peakHot || 0) - (a.peakHot || 0) || b.effectiveRating - a.effectiveRating;
+      }
+      if (sort === 'ratingCount') {
+        return (b.ratingCount || 0) - (a.ratingCount || 0) || b.effectiveRating - a.effectiveRating;
+      }
+      if (sort === 'likes') {
+        return (b.likeCount || 0) - (a.likeCount || 0) || b.effectiveRating - a.effectiveRating;
+      }
+      if (sort === 'newest') {
+        return String(b.newAt || '').localeCompare(String(a.newAt || '')) || b.effectiveRating - a.effectiveRating;
+      }
+      // Default: strict absolute rating desc -> rating count desc -> peak hot desc
+      if (Math.abs(b.effectiveRating - a.effectiveRating) > 1e-9) {
+        return b.effectiveRating - a.effectiveRating;
+      }
+      if ((b.ratingCount || 0) !== (a.ratingCount || 0)) {
+        return (b.ratingCount || 0) - (a.ratingCount || 0);
+      }
+      return (b.peakHot || 0) - (a.peakHot || 0);
+    });
+
+    const filteredTotal = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    const paged = filtered.slice(start, start + pageSize).map((d, idx) => ({
+      ...d,
+      rank: start + idx + 1,
+    }));
+
+    res.json({
+      dramas: paged,
+      pagination: { page: safePage, pageSize, filteredTotal, totalPages },
+      stats: {
+        totalRatedCount: totalCount,
+        totalCatalogCount: allDramas.length,
+        sourceTotal: HONGGUO_DATA.sourceTotal || allDramas.length,
+        snapshotDate: HONGGUO_DATA.snapshotDate || '',
+        avgRating,
+        totalReviews,
+      },
+    });
+  } catch (err) {
+    console.error('GET /api/dramas error:', err);
+    res.status(500).json({ error: '读取红果短剧榜单失败，请稍后重试' });
+  }
+});
+
+app.get('/api/dramas/:id', async (req, res) => {
+  try {
+    const dramaId = String(req.params.id || '').trim();
+    const base = HONGGUO_MAP.get(dramaId);
+    if (!base) return res.status(404).json({ error: '未找到该短剧' });
+    const reviewsSnap = await db.collection('reviews').where('novelId', '==', `hg_${dramaId}`).get();
+    const reviews = reviewsSnap.docs
+      .map((r) => ({ id: r.id, ...r.data() }))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const sum = reviews.reduce((s, r) => s + (Number(r.score) || 0), 0);
+    const count = reviews.length;
+    const tempAgg = new Map([[dramaId, { sum, count }]]);
+    res.json({
+      drama: decorateDrama(base, tempAgg),
+      reviews,
+    });
+  } catch (err) {
+    console.error('GET /api/dramas/:id error:', err);
+    res.status(500).json({ error: '读取短剧详情失败' });
+  }
+});
+
+app.post('/api/dramas/:id/reviews', verifyBearerToken, async (req, res) => {
+  try {
+    const dramaId = String(req.params.id || '').trim();
+    const base = HONGGUO_MAP.get(dramaId);
+    if (!base) return res.status(404).json({ error: '未找到该短剧' });
+    const score = Number(req.body?.score);
+    const comment = String(req.body?.comment || '').trim().slice(0, 300);
+    if (!Number.isFinite(score) || score < 1 || score > 10) {
+      return res.status(400).json({ error: '评分必须在 1.0 到 10.0 之间' });
+    }
+    const cleanScore = Math.round(score * 10) / 10;
+    const uid = req.user.uid;
+    const authorName = String(req.user.name || req.user.email?.split('@')[0] || '剧友').slice(0, 60);
+    const now = new Date().toISOString();
+    const keyId = `hg_${dramaId}`;
+    const reviewRef = db.collection('reviews').doc(`${keyId}_${uid}`);
+    const reviewPayload = {
+      novelId: keyId,
+      ownerId: uid,
+      authorName,
+      score: cleanScore,
+      comment,
+      updatedAt: now,
+    };
+    await reviewRef.set(reviewPayload);
+    invalidateDramaCache();
+
+    const reviewsSnap = await db.collection('reviews').where('novelId', '==', keyId).get();
+    const sum = reviewsSnap.docs.reduce((s, d) => s + (Number(d.data().score) || 0), 0);
+    const count = reviewsSnap.docs.length;
+    const tempAgg = new Map([[dramaId, { sum, count }]]);
+    res.json({
+      drama: decorateDrama(base, tempAgg),
+      review: { id: reviewRef.id, ...reviewPayload },
+    });
+  } catch (err) {
+    console.error('POST /api/dramas/:id/reviews error:', err);
+    res.status(500).json({ error: '提交短剧评分失败，请稍后重试' });
+  }
+});
+
+// ---- Owner-only Admin Backend endpoints ----
+app.get('/api/admin/stats', verifyBearerToken, requireOwner, async (_req, res) => {
+  try {
+    const allNovels = await getAllNovelsCached();
+    const dramaAgg = await getDramaAggregates();
+    const allDramas = (HONGGUO_DATA.dramas || []).map((d) => decorateDrama(d, dramaAgg));
+
+    const novelCats = {};
+    for (const n of allNovels) {
+      const c = n.category || '其他';
+      novelCats[c] = (novelCats[c] || 0) + 1;
+    }
+    const dramaCats = {};
+    for (const d of allDramas) {
+      const c = d.category || '其他';
+      dramaCats[c] = (dramaCats[c] || 0) + 1;
+    }
+
+    let totalSampled = 0;
+    let recentReviews = [];
+    let reviewsQuotaLimited = false;
+    try {
+      const reviewsSnap = await db.collection('reviews').limit(30).get();
+      totalSampled = reviewsSnap.size;
+      recentReviews = reviewsSnap.docs
+        .map((doc) => ({ id: doc.id, ...doc.data() }))
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+        .slice(0, 15);
+    } catch (err) {
+      if (isQuotaError(err)) {
+        reviewsQuotaLimited = true;
+      } else {
+        throw err;
+      }
+    }
+
+    res.json({
+      gaMeasurementId: 'G-5J5984H8XN',
+      reviewsQuotaLimited,
+      novels: {
+        total: allNovels.length,
+        rated9Plus: allNovels.filter((n) => (Number(n.effectiveRating) || 0) >= MIN_LIST_RATING).length,
+        completed: allNovels.filter((n) => n.status === '已完结').length,
+        categories: Object.entries(novelCats)
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => b.count - a.count),
+      },
+      dramas: {
+        total: allDramas.length,
+        rated9Plus: allDramas.filter((d) => d.effectiveRating >= MIN_LIST_RATING).length,
+        sourceTotal: HONGGUO_DATA.sourceTotal || allDramas.length,
+        snapshotDate: HONGGUO_DATA.snapshotDate || '',
+        categories: Object.entries(dramaCats)
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => b.count - a.count),
+      },
+      reviews: {
+        totalSampled,
+        recent: recentReviews,
+      },
+    });
+  } catch (err) {
+    console.error('GET /api/admin/stats error:', err);
+    res.status(500).json({ error: '读取后台统计数据失败' });
+  }
+});
+
+app.post('/api/admin/refresh-cache', verifyBearerToken, requireOwner, (_req, res) => {
+  invalidateCache();
+  invalidateDramaCache();
+  res.json({ ok: true, refreshedAt: new Date().toISOString() });
+});
+
+// Serve built frontend static files
+const distDir = path.join(__dirname, 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get('*', (req, res) => {
+    if (req.path.startsWith('/api/')) {
+      return res.status(404).json({ error: 'API not found' });
+    }
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+const port = Number(process.env.PORT) || 8080;
+const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+app.listen(port, host, () => {
+  console.log(`Fanqie Rank server listening at http://localhost:${port}`);
+});
