@@ -13,6 +13,8 @@ __pycache__/
 *.pyc
 
 # Data, snapshots, and caches (code only in Git)
+catalog.db
+catalog.db.gz
 novels_snapshot.json
 dramas_snapshot.json
 hongguo_dramas.json

@@ -8,3 +8,12 @@ coverage/
 *.map
 *.d.ts
 *.tsbuildinfo
+# Data lives in GCS (catalog.db.gz) — keep Cloud Run uploads fast & tiny
+novels_snapshot.json
+dramas_snapshot.json
+hongguo_dramas.json
+fanqie_radar_catalog.json
+catalog.db
+catalog.db.gz
+*.csv
+scripts/__pycache__/
