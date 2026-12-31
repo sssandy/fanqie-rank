@@ -58,7 +58,7 @@ function DramaPoster({ drama, size = 'list' }) {
       />
     );
   }
-  return <BookCover title={drama.title} author="红果" tone={drama.coverTone} size={size} />;
+  return <BookCover title={drama.title} author={drama.providerName || '短剧'} tone={drama.coverTone} size={size} />;
 }
 
 export default function HongguoSection({ user, onRequireSignIn, bookmarks, onToggleBookmark, onJumpToNovel }) {

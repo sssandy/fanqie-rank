@@ -941,13 +941,147 @@ app.post('/api/novels/:id/reviews', verifyBearerToken, async (req, res) => {
   }
 });
 
-// ---- Hongguo Short Drama leaderboard routes (reuses audited `reviews` collection with hg_ prefix) ----
+// ---- Multi-provider Short Drama leaderboard routes (Firestore `dramas` + HONGGUO_DATA fallback) ----
+const TMP_DRAMAS_CACHE = '/tmp/dramas_cache.json';
+let cacheDramas = null;
+let cacheDramasTimestamp = 0;
+let inflightDramasFetch = null;
 let dramaAggCache = null;
 let dramaAggTimestamp = 0;
 
+const DRAMA_PROVIDER_NAMES = {
+  hongguo: '红果短剧',
+  douyin_manju: '抖音AI漫剧',
+  douyin: '抖音短剧',
+  pinedrama: 'PineDrama',
+  baidu_rank: '百度短剧榜',
+  kuaishou: '快手星芒',
+};
+
+function normalizeDramaProvider(d) {
+  const id = String(d?.provider || d?.platform || 'hongguo').trim().toLowerCase() || 'hongguo';
+  const name = String(d?.providerName || d?.platformName || DRAMA_PROVIDER_NAMES[id] || id).trim();
+  return { id, name };
+}
+
+function normalizeFirestoreDrama(rawDocId, d) {
+  const id = String(rawDocId || d?.id || '').trim();
+  const p = normalizeDramaProvider(d);
+  const title = String(d?.title || '').trim();
+  const rating = Number(d?.score ?? d?.rating) || 0;
+  const ratingCount = Number(d?.ratingCount) || 0;
+  const peakHot = Number(d?.heatScore ?? d?.peakHot ?? d?.playCount) || 0;
+  const rawBest = Number(d?.bestRank);
+  const bestRank = Number.isFinite(rawBest) && rawBest > 0 && rawBest < 9000 ? rawBest : 0;
+  const tags = Array.isArray(d?.tags) ? d.tags : [];
+  const rawCat = String(d?.category || '').trim();
+  const category = rawCat || (tags[0] ? String(tags[0]).trim() : '短剧');
+  const platforms = Array.isArray(d?.platforms)
+    ? d.platforms.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+    : [p.id];
+
+  return {
+    id,
+    title,
+    cover: String(d?.coverUrl || d?.cover || '').trim(),
+    coverTone: String(d?.coverTone || pickTone(title)),
+    category,
+    provider: p.id,
+    providerName: p.name,
+    platforms,
+    eps: Number(d?.eps) || 0,
+    rating,
+    ratingCount,
+    peakHot,
+    playCount: Number(d?.playCount) || 0,
+    bestRank,
+    daysOnBoard: Number(d?.daysOnBoard) || 0,
+    likeCount: Number(d?.likeCount) || 0,
+    favCount: Number(d?.favCount) || 0,
+    reviewCount: Number(d?.reviewCount) || 0,
+    intro: String(d?.intro || '').trim(),
+    tags,
+    cast: Array.isArray(d?.cast) ? d.cast : [],
+    newAt: String(d?.releaseDate || d?.newAt || d?.firstSeenDate || '').trim(),
+    url: String(d?.url || '').trim(),
+    sourceNovelId: String(d?.sourceNovelId || '').trim(),
+    sourceNovelTitle: String(d?.sourceNovelTitle || '').trim(),
+    sourceNovelPlatform: String(d?.sourceNovelPlatform || '').trim(),
+  };
+}
+
 function invalidateDramaCache() {
+  cacheDramasTimestamp = 0;
   dramaAggCache = null;
   dramaAggTimestamp = 0;
+}
+
+async function fetchDramasFromFirestore() {
+  if (inflightDramasFetch) return inflightDramasFetch;
+  inflightDramasFetch = (async () => {
+    try {
+      const snap = await db.collection('dramas').get();
+      if (!snap.empty) {
+        const docs = snap.docs.map((doc) => normalizeFirestoreDrama(doc.id, doc.data()));
+        cacheDramas = docs;
+        cacheDramasTimestamp = Date.now();
+        try {
+          fs.writeFileSync(TMP_DRAMAS_CACHE, JSON.stringify(docs));
+        } catch {
+          // ignore tmp write errors
+        }
+        return docs;
+      }
+      const fallback = (HONGGUO_DATA.dramas || []).map((d) => normalizeFirestoreDrama(d.id, d));
+      cacheDramas = fallback;
+      cacheDramasTimestamp = Date.now();
+      return fallback;
+    } catch (err) {
+      if (isQuotaError(err)) {
+        if (cacheDramas && cacheDramas.length > 0) {
+          console.warn('Firestore read quota exceeded during dramas refresh; keeping in-memory cache.');
+          cacheDramasTimestamp = Date.now();
+          return cacheDramas;
+        }
+        if (fs.existsSync(TMP_DRAMAS_CACHE)) {
+          try {
+            const tmpDocs = JSON.parse(fs.readFileSync(TMP_DRAMAS_CACHE, 'utf-8'));
+            if (Array.isArray(tmpDocs) && tmpDocs.length > 0) {
+              console.warn('Firestore read quota exceeded on dramas; serving /tmp warm cache.');
+              cacheDramas = tmpDocs;
+              cacheDramasTimestamp = Date.now();
+              return cacheDramas;
+            }
+          } catch {
+            // fall through
+          }
+        }
+        const fallback = (HONGGUO_DATA.dramas || []).map((d) => normalizeFirestoreDrama(d.id, d));
+        console.warn('Firestore read quota exceeded on dramas; serving hongguo_dramas.json fallback.');
+        cacheDramas = fallback;
+        cacheDramasTimestamp = Date.now();
+        return fallback;
+      }
+      throw err;
+    } finally {
+      inflightDramasFetch = null;
+    }
+  })();
+  return inflightDramasFetch;
+}
+
+async function getAllDramasCached() {
+  const now = Date.now();
+  if (cacheDramas && cacheDramas.length > 0) {
+    if (now - cacheDramasTimestamp < CACHE_TTL_MS) {
+      return cacheDramas;
+    }
+    fetchDramasFromFirestore().catch((err) => {
+      console.warn('Background dramas cache refresh failed:', err?.message || err);
+    });
+    return cacheDramas;
+  }
+  return fetchDramasFromFirestore();
 }
 
 async function getDramaAggregates() {
@@ -986,13 +1120,16 @@ async function getDramaAggregates() {
 }
 
 function decorateDrama(base, aggMap) {
-  const a = aggMap.get(base.id) || { sum: 0, count: 0 };
+  const stripped = stripDramaPrefix(base.id);
+  const a = aggMap.get(base.id) || aggMap.get(stripped) || { sum: 0, count: 0 };
   const baseRating = Number(base.rating) || 0;
   const baseCount = Number(base.ratingCount) || 0;
   const totalCount = baseCount + a.count;
   const effectiveRating =
     totalCount > 0
       ? Math.round(((baseRating * baseCount + a.sum) / totalCount) * 100) / 100
+      : baseRating > 0
+      ? Math.round(baseRating * 100) / 100
       : 0;
   return {
     ...base,
@@ -1003,10 +1140,62 @@ function decorateDrama(base, aggMap) {
   };
 }
 
+function resolveLinkedNovelsForDrama(drama, dramaToNovels, novelsById) {
+  const list = [];
+  const seen = new Set();
+  const addRef = (ref) => {
+    if (!ref || !ref.novelId || seen.has(ref.novelId)) return;
+    seen.add(ref.novelId);
+    list.push(ref);
+  };
+  for (const ref of dramaToNovels.get(drama.id) || []) addRef(ref);
+  for (const ref of dramaToNovels.get(stripDramaPrefix(drama.id)) || []) addRef(ref);
+
+  if (drama.sourceNovelId && !seen.has(drama.sourceNovelId)) {
+    const matched = novelsById.get(drama.sourceNovelId);
+    if (matched) {
+      const p = normalizeNovelProvider(matched);
+      addRef({
+        novelId: matched.id,
+        title: matched.title || drama.sourceNovelTitle || '',
+        author: matched.author || '',
+        provider: p.id,
+        providerName: p.name,
+        effectiveRating: Number(matched.effectiveRating) || 0,
+        coverUrl: matched.coverUrl || matched.cover || '',
+        coverTone: matched.coverTone || pickTone(matched.title),
+        category: matched.origCategory || matched.category || '',
+        wordCountWan: Number(matched.wordCountWan) || 0,
+        status: matched.status || '',
+      });
+    } else if (drama.sourceNovelTitle) {
+      const pid = String(drama.sourceNovelPlatform || 'fanqie').trim().toLowerCase() || 'fanqie';
+      addRef({
+        novelId: drama.sourceNovelId,
+        title: drama.sourceNovelTitle,
+        author: '',
+        provider: pid,
+        providerName: NOVEL_PROVIDER_NAMES[pid] || pid,
+        effectiveRating: 0,
+        coverUrl: '',
+        coverTone: pickTone(drama.sourceNovelTitle),
+        category: '',
+        wordCountWan: 0,
+        status: '',
+      });
+    }
+  }
+  return list;
+}
+
 app.get('/api/dramas', async (req, res) => {
   try {
-    const aggMap = await getDramaAggregates();
-    const allDramas = (HONGGUO_DATA.dramas || []).map((d) => decorateDrama(d, aggMap));
+    const [rawDramas, aggMap, allNovels] = await Promise.all([
+      getAllDramasCached(),
+      getDramaAggregates(),
+      getAllNovelsCached().catch(() => []),
+    ]);
+    const allDramas = rawDramas.map((d) => decorateDrama(d, aggMap));
     const ratedDramas = allDramas.filter((d) => d.effectiveRating >= MIN_LIST_RATING);
     const totalCount = ratedDramas.length;
     const avgRating =
@@ -1015,24 +1204,13 @@ app.get('/api/dramas', async (req, res) => {
         : 0;
     const totalReviews = allDramas.reduce((s, d) => s + (d.communityCount || 0), 0);
 
-    const provider = String(req.query.provider || 'all').trim();
+    const provider = String(req.query.provider || 'all').trim().toLowerCase();
     const category = String(req.query.category || '全部').trim();
     const minRating = Number(req.query.minRating || 0);
     const q = String(req.query.q || '').trim().toLowerCase();
     const sort = String(req.query.sort || 'rating').trim();
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
-    const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '50'), 10) || 50));
-
-    const DRAMA_PROVIDER_NAMES = {
-      hongguo: '红果短剧',
-      douyin: '抖音短剧',
-      kuaishou: '快手星芒',
-    };
-    const normalizeDramaProvider = (d) => {
-      const id = String(d.provider || d.platform || 'hongguo').trim().toLowerCase() || 'hongguo';
-      const name = String(d.providerName || DRAMA_PROVIDER_NAMES[id] || id).trim();
-      return { id, name };
-    };
+    const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '20'), 10) || 20));
 
     const providerCounts = new Map();
     for (const d of allDramas) {
@@ -1045,17 +1223,23 @@ app.get('/api/dramas', async (req, res) => {
 
     let filtered = allDramas;
     if (provider && provider !== 'all' && provider !== '全部') {
-      filtered = filtered.filter((d) => normalizeDramaProvider(d).id === provider);
+      filtered = filtered.filter(
+        (d) =>
+          normalizeDramaProvider(d).id === provider ||
+          (Array.isArray(d.platforms) && d.platforms.includes(provider))
+      );
     }
     if (category && category !== '全部') {
-      filtered = filtered.filter((d) => d.category === category);
+      filtered = filtered.filter(
+        (d) => d.category === category || (Array.isArray(d.tags) && d.tags.includes(category))
+      );
     }
     if (minRating > 0) {
       filtered = filtered.filter((d) => d.effectiveRating >= minRating);
     }
     if (q) {
       filtered = filtered.filter((d) => {
-        const hay = `${d.title || ''} ${d.category || ''} ${(d.tags || []).join(' ')} ${(d.cast || []).join(' ')} ${d.intro || ''}`.toLowerCase();
+        const hay = `${d.title || ''} ${d.category || ''} ${d.providerName || ''} ${(d.tags || []).join(' ')} ${(d.cast || []).join(' ')} ${d.intro || ''}`.toLowerCase();
         return hay.includes(q);
       });
     }
@@ -1083,8 +1267,8 @@ app.get('/api/dramas', async (req, res) => {
       return (b.peakHot || 0) - (a.peakHot || 0);
     });
 
-    const allNovels = await getAllNovelsCached().catch(() => []);
     const { dramaToNovels } = getDramaNovelLinkIndex(allNovels);
+    const novelsById = new Map(allNovels.map((n) => [n.id, n]));
 
     const filteredTotal = filtered.length;
     const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize));
@@ -1093,7 +1277,7 @@ app.get('/api/dramas', async (req, res) => {
     const paged = filtered.slice(start, start + pageSize).map((d, idx) => {
       const p = normalizeDramaProvider(d);
       const rawIntro = String(d.intro || '');
-      const linkedNovels = dramaToNovels.get(stripDramaPrefix(d.id)) || [];
+      const linkedNovels = resolveLinkedNovelsForDrama(d, dramaToNovels, novelsById);
       return {
         ...d,
         intro: rawIntro.length > 140 ? `${rawIntro.slice(0, 140)}…` : rawIntro,
@@ -1113,7 +1297,7 @@ app.get('/api/dramas', async (req, res) => {
       stats: {
         totalRatedCount: totalCount,
         totalCatalogCount: allDramas.length,
-        sourceTotal: HONGGUO_DATA.sourceTotal || allDramas.length,
+        sourceTotal: Math.max(HONGGUO_DATA.sourceTotal || 0, allDramas.length),
         snapshotDate: HONGGUO_DATA.snapshotDate || '',
         avgRating,
         totalReviews,
@@ -1121,21 +1305,32 @@ app.get('/api/dramas', async (req, res) => {
     });
   } catch (err) {
     console.error('GET /api/dramas error:', err);
-    res.status(500).json({ error: '读取红果短剧榜单失败，请稍后重试' });
+    res.status(500).json({ error: '读取短剧榜单失败，请稍后重试' });
   }
 });
 
 app.get('/api/dramas/:id', async (req, res) => {
   try {
     const rawId = String(req.params.id || '').trim();
-    const dramaId = stripDramaPrefix(rawId);
-    const allNovels = await getAllNovelsCached().catch(() => []);
+    const strippedId = stripDramaPrefix(rawId);
+    const [allDramas, allNovels] = await Promise.all([
+      getAllDramasCached().catch(() => []),
+      getAllNovelsCached().catch(() => []),
+    ]);
     const { dramaToNovels, fallbackDramas } = getDramaNovelLinkIndex(allNovels);
-    const base = HONGGUO_MAP.get(rawId) || HONGGUO_MAP.get(dramaId) || fallbackDramas.get(dramaId);
+    const novelsById = new Map(allNovels.map((n) => [n.id, n]));
+
+    let base =
+      allDramas.find((d) => d.id === rawId || d.id === strippedId || stripDramaPrefix(d.id) === strippedId) ||
+      HONGGUO_MAP.get(rawId) ||
+      HONGGUO_MAP.get(strippedId) ||
+      fallbackDramas.get(strippedId);
     if (!base) return res.status(404).json({ error: '未找到该短剧' });
+
+    const reviewKeyId = stripDramaPrefix(base.id);
     let reviews = [];
     try {
-      const reviewsSnap = await db.collection('reviews').where('novelId', '==', `hg_${dramaId}`).get();
+      const reviewsSnap = await db.collection('reviews').where('novelId', '==', `hg_${reviewKeyId}`).get();
       reviews = reviewsSnap.docs
         .map((r) => ({ id: r.id, ...r.data() }))
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
@@ -1144,8 +1339,8 @@ app.get('/api/dramas/:id', async (req, res) => {
     }
     const sum = reviews.reduce((s, r) => s + (Number(r.score) || 0), 0);
     const count = reviews.length;
-    const tempAgg = new Map([[base.id, { sum, count }]]);
-    const linkedNovels = dramaToNovels.get(dramaId) || [];
+    const tempAgg = new Map([[base.id, { sum, count }], [reviewKeyId, { sum, count }]]);
+    const linkedNovels = resolveLinkedNovelsForDrama(base, dramaToNovels, novelsById);
     res.json({
       drama: {
         ...decorateDrama(base, tempAgg),
@@ -1162,8 +1357,13 @@ app.get('/api/dramas/:id', async (req, res) => {
 
 app.post('/api/dramas/:id/reviews', verifyBearerToken, async (req, res) => {
   try {
-    const dramaId = String(req.params.id || '').trim();
-    const base = HONGGUO_MAP.get(dramaId);
+    const rawId = String(req.params.id || '').trim();
+    const strippedId = stripDramaPrefix(rawId);
+    const allDramas = await getAllDramasCached().catch(() => []);
+    const base =
+      allDramas.find((d) => d.id === rawId || d.id === strippedId || stripDramaPrefix(d.id) === strippedId) ||
+      HONGGUO_MAP.get(rawId) ||
+      HONGGUO_MAP.get(strippedId);
     if (!base) return res.status(404).json({ error: '未找到该短剧' });
     const score = Number(req.body?.score);
     const comment = String(req.body?.comment || '').trim().slice(0, 300);
@@ -1174,7 +1374,8 @@ app.post('/api/dramas/:id/reviews', verifyBearerToken, async (req, res) => {
     const uid = req.user.uid;
     const authorName = String(req.user.name || req.user.email?.split('@')[0] || '剧友').slice(0, 60);
     const now = new Date().toISOString();
-    const keyId = `hg_${dramaId}`;
+    const reviewKeyId = stripDramaPrefix(base.id);
+    const keyId = `hg_${reviewKeyId}`;
     const reviewRef = db.collection('reviews').doc(`${keyId}_${uid}`);
     const reviewPayload = {
       novelId: keyId,
@@ -1190,7 +1391,7 @@ app.post('/api/dramas/:id/reviews', verifyBearerToken, async (req, res) => {
     const reviewsSnap = await db.collection('reviews').where('novelId', '==', keyId).get();
     const sum = reviewsSnap.docs.reduce((s, d) => s + (Number(d.data().score) || 0), 0);
     const count = reviewsSnap.docs.length;
-    const tempAgg = new Map([[dramaId, { sum, count }]]);
+    const tempAgg = new Map([[base.id, { sum, count }], [reviewKeyId, { sum, count }]]);
     res.json({
       drama: decorateDrama(base, tempAgg),
       review: { id: reviewRef.id, ...reviewPayload },
@@ -1204,9 +1405,12 @@ app.post('/api/dramas/:id/reviews', verifyBearerToken, async (req, res) => {
 // ---- Owner-only Admin Backend endpoints ----
 app.get('/api/admin/stats', verifyBearerToken, requireOwner, async (_req, res) => {
   try {
-    const allNovels = await getAllNovelsCached();
-    const dramaAgg = await getDramaAggregates();
-    const allDramas = (HONGGUO_DATA.dramas || []).map((d) => decorateDrama(d, dramaAgg));
+    const [allNovels, rawDramas, dramaAgg] = await Promise.all([
+      getAllNovelsCached(),
+      getAllDramasCached(),
+      getDramaAggregates(),
+    ]);
+    const allDramas = rawDramas.map((d) => decorateDrama(d, dramaAgg));
 
     const novelCats = {};
     for (const n of allNovels) {

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { X, Star, Bookmark, MessageSquare, Check, Film, Calendar, Flame, Users, BookOpen, ArrowRight } from 'lucide-react';
+import { X, Star, Bookmark, ExternalLink, MessageSquare, Check, Film, Calendar, Flame, Users, BookOpen, ArrowRight } from 'lucide-react';
 import BookCover from './BookCover.jsx';
 import { trackEvent } from '../analytics.js';
+import { getDramaExternalLink } from '../utils/providerLinks.js';
 
 function formatBigNum(n) {
   const num = Number(n) || 0;
@@ -91,7 +92,7 @@ export default function DramaDetailModal({
         const others = prev.filter((r) => r.ownerId !== currentUser.uid);
         return [data.review, ...others];
       });
-      setFeedback({ type: 'success', text: '评分已保存，红果短剧榜单排名已更新。' });
+      setFeedback({ type: 'success', text: '评分已保存，短剧榜单排名已更新。' });
       trackEvent('submit_drama_review', {
         drama_id: dramaId,
         drama_title: drama?.title || '',
@@ -107,6 +108,7 @@ export default function DramaDetailModal({
 
   if (!drama) return null;
   const hasScore = Number(drama.effectiveRating) > 0;
+  const externalLink = getDramaExternalLink(drama);
 
   return (
     <div
@@ -136,14 +138,14 @@ export default function DramaDetailModal({
                 className="h-44 w-32 shrink-0 rounded-xl object-cover shadow-md ring-1 ring-zinc-200/80"
               />
             ) : (
-              <BookCover title={drama.title} author="红果短剧" tone={drama.coverTone} size="lg" />
+              <BookCover title={drama.title} author={externalLink.providerName} tone={drama.coverTone} size="lg" />
             )}
 
             <div className="min-w-0 flex-1 pr-6">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-medium text-rose-700 ring-1 ring-inset ring-rose-200">
                   <Film className="h-3 w-3" />
-                  红果短剧
+                  {externalLink.providerName}
                 </span>
                 {drama.bestRank > 0 && (
                   <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
@@ -209,7 +211,23 @@ export default function DramaDetailModal({
                 {drama.reviewCount > 0 && <span>评语 {formatBigNum(drama.reviewCount)}</span>}
               </div>
 
-              <div className="mt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                <a
+                  href={externalLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() =>
+                    trackEvent('click_drama_provider_link', {
+                      drama_id: drama.id,
+                      drama_title: drama.title,
+                      provider: drama.provider || drama.platform || 'hongguo',
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-rose-700"
+                >
+                  {externalLink.label}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
                 <button
                   onClick={() => onToggleBookmark(drama)}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium ring-1 ring-inset transition ${

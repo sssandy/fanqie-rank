@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Star, Bookmark, ExternalLink, MessageSquare, Check, Sparkles, Film, ArrowRight } from 'lucide-react';
 import BookCover from './BookCover.jsx';
 import { trackEvent } from '../analytics.js';
+import { getNovelExternalLink } from '../utils/providerLinks.js';
 
 export default function BookDetailModal({
   novelId,
@@ -94,10 +95,7 @@ export default function BookDetailModal({
 
   if (!novel) return null;
 
-  const fanqieSearchUrl =
-    novel.url && String(novel.url).startsWith('https://')
-      ? novel.url
-      : `https://fanqienovel.com/search/${encodeURIComponent(novel.title)}`;
+  const externalLink = getNovelExternalLink(novel);
   const hasScore = Number(novel.effectiveRating) > 0;
   const totalRatings = (Number(novel.ratingCount) || 0) + (Number(novel.communityCount) || 0);
   const readsText =
@@ -210,18 +208,19 @@ export default function BookDetailModal({
 
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
                 <a
-                  href={fanqieSearchUrl}
+                  href={externalLink.url}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() =>
-                    trackEvent('click_fanqie_link', {
+                    trackEvent('click_provider_link', {
                       novel_id: novel.id,
                       novel_title: novel.title,
+                      provider: novel.provider || novel.platform || 'fanqie',
                     })
                   }
                   className="inline-flex items-center gap-1.5 rounded-lg bg-tomato-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-tomato-700"
                 >
-                  {novel.bookId ? '直达番茄书籍页' : '去番茄小说检索'}
+                  {externalLink.label}
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
                 <button
