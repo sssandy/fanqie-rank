@@ -42,6 +42,7 @@ import BookCover from './components/BookCover.jsx';
 import BookDetailModal from './components/BookDetailModal.jsx';
 import AddBookModal from './components/AddBookModal.jsx';
 import HongguoSection from './components/HongguoSection.jsx';
+import DramaDetailModal from './components/DramaDetailModal.jsx';
 import AdminPage from './components/AdminPage.jsx';
 import { trackEvent } from './analytics.js';
 
@@ -115,7 +116,50 @@ export default function App() {
 
   // Modals
   const [selectedNovel, setSelectedNovel] = useState(null);
+  const [selectedDrama, setSelectedDrama] = useState(null);
   const [showAddModal, setShowAddModal] = useState(false);
+
+  const handleJumpToDrama = useCallback((rd) => {
+    if (!rd) return;
+    const normId = String(rd.dramaId || rd.id || '').trim().replace(/^hongguo_/, '');
+    if (!normId) return;
+    setSelectedNovel(null);
+    setOnlyBookmarks(false);
+    setActivePlatform('drama');
+    setSelectedDrama({
+      id: normId,
+      title: rd.dramaTitle || rd.title || '',
+      cover: rd.coverUrl || rd.cover || '',
+      eps: Number(rd.eps) || 0,
+      effectiveRating: Number(rd.score) || 0,
+      peakHot: Number(rd.heatScore) || 0,
+      providerName: rd.platformName || '红果短剧',
+      category: rd.category || '短剧',
+      intro: '',
+    });
+  }, []);
+
+  const handleJumpToNovel = useCallback((rn) => {
+    if (!rn) return;
+    const nid = String(rn.novelId || rn.id || '').trim();
+    if (!nid) return;
+    setSelectedDrama(null);
+    setOnlyBookmarks(false);
+    setActivePlatform('novel');
+    setSelectedNovel({
+      id: nid,
+      title: rn.title || '',
+      author: rn.author || '',
+      coverUrl: rn.coverUrl || '',
+      coverTone: rn.coverTone || 'crimson',
+      effectiveRating: Number(rn.effectiveRating) || 0,
+      category: rn.category || '',
+      wordCountWan: Number(rn.wordCountWan) || 0,
+      status: rn.status || '',
+      providerName: rn.providerName || '',
+      summary: '',
+    });
+  }, []);
 
   // Redirect 127.0.0.1 -> localhost for Google Sign-In
   useEffect(() => {
@@ -448,6 +492,7 @@ export default function App() {
             onRequireSignIn={handleSignIn}
             bookmarks={bookmarks}
             onToggleBookmark={handleToggleBookmark}
+            onJumpToNovel={handleJumpToNovel}
           />
         ) : (
         <>
@@ -828,6 +873,22 @@ export default function App() {
                                 {book.providerName}
                               </span>
                             )}
+                            {Array.isArray(book.relatedDramas) && book.relatedDramas.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleJumpToDrama(book.relatedDramas[0]);
+                                }}
+                                title={`查看同名/改编短剧：${book.relatedDramas[0].dramaTitle || book.relatedDramas[0].title}`}
+                                className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-200/90 transition hover:bg-rose-100"
+                              >
+                                <Film className="h-2.5 w-2.5" />
+                                {book.relatedDramas.length > 1
+                                  ? `有短剧×${book.relatedDramas.length}`
+                                  : '有短剧'}
+                              </button>
+                            )}
                             {book.isPeak && (
                               <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
                                 <Sparkles className="h-2.5 w-2.5" />
@@ -1007,6 +1068,21 @@ export default function App() {
           isBookmarked={Boolean(bookmarks[selectedNovel.id])}
           onToggleBookmark={handleToggleBookmark}
           onReviewSaved={() => loadNovels()}
+          onJumpToDrama={handleJumpToDrama}
+        />
+      )}
+
+      {selectedDrama && (
+        <DramaDetailModal
+          dramaId={selectedDrama.id}
+          initialDrama={selectedDrama}
+          onClose={() => setSelectedDrama(null)}
+          user={user}
+          onRequireSignIn={handleSignIn}
+          isBookmarked={Boolean(bookmarks[`hg_${selectedDrama.id}`])}
+          onToggleBookmark={(d) => handleToggleBookmark({ id: `hg_${d.id}`, title: d.title })}
+          onReviewSaved={() => {}}
+          onJumpToNovel={handleJumpToNovel}
         />
       )}
 

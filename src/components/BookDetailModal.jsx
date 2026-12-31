@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Star, Bookmark, ExternalLink, MessageSquare, Check, Sparkles } from 'lucide-react';
+import { X, Star, Bookmark, ExternalLink, MessageSquare, Check, Sparkles, Film, ArrowRight } from 'lucide-react';
 import BookCover from './BookCover.jsx';
 import { trackEvent } from '../analytics.js';
 
@@ -12,6 +12,7 @@ export default function BookDetailModal({
   isBookmarked,
   onToggleBookmark,
   onReviewSaved,
+  onJumpToDrama,
 }) {
   const [novel, setNovel] = useState(initialNovel);
   const [reviews, setReviews] = useState([]);
@@ -20,6 +21,10 @@ export default function BookDetailModal({
   const [comment, setComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState(null);
+
+  useEffect(() => {
+    setNovel(initialNovel);
+  }, [novelId, initialNovel]);
 
   useEffect(() => {
     let active = true;
@@ -251,6 +256,58 @@ export default function BookDetailModal({
               </div>
             )}
           </div>
+
+          {/* Linked Short Dramas */}
+          {Array.isArray(novel.relatedDramas) && novel.relatedDramas.length > 0 && (
+            <div className="mt-6 rounded-xl border border-rose-200/70 bg-rose-50/40 p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold text-rose-800">
+                  <Film className="h-4 w-4 text-rose-600" />
+                  同名 / 改编短剧（{novel.relatedDramas.length}）
+                </h3>
+                <span className="text-[11px] text-rose-500">点击直达短剧详情</span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {novel.relatedDramas.map((rd) => (
+                  <button
+                    key={rd.dramaId || rd.dramaTitle}
+                    type="button"
+                    onClick={() => onJumpToDrama?.(rd)}
+                    className="group flex w-full items-center gap-3 rounded-xl bg-white p-2.5 text-left ring-1 ring-rose-200/70 transition hover:bg-rose-50/60 hover:ring-rose-300"
+                  >
+                    {rd.coverUrl ? (
+                      <img
+                        src={rd.coverUrl}
+                        alt={rd.dramaTitle}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="h-14 w-10 shrink-0 rounded-md object-cover bg-zinc-100"
+                      />
+                    ) : (
+                      <div className="flex h-14 w-10 shrink-0 items-center justify-center rounded-md bg-rose-100 text-rose-600">
+                        <Film className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-serif text-sm font-bold text-ink group-hover:text-rose-700">
+                        {rd.dramaTitle || rd.title}
+                      </p>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        {rd.platformName || '红果短剧'}
+                        {rd.eps > 0 && ` · ${rd.eps}集`}
+                        {rd.score > 0 && ` · ${Number(rd.score).toFixed(1)}分`}
+                      </p>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white">
+                      去看短剧
+                      <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Rate & Review */}
           <div className="mt-7 rounded-xl border border-zinc-200/80 bg-paper p-5">

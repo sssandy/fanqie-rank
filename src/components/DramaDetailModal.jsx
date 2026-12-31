@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Star, Bookmark, MessageSquare, Check, Film, Calendar, Flame, Users } from 'lucide-react';
+import { X, Star, Bookmark, MessageSquare, Check, Film, Calendar, Flame, Users, BookOpen, ArrowRight } from 'lucide-react';
 import BookCover from './BookCover.jsx';
 import { trackEvent } from '../analytics.js';
 
@@ -19,6 +19,7 @@ export default function DramaDetailModal({
   isBookmarked,
   onToggleBookmark,
   onReviewSaved,
+  onJumpToNovel,
 }) {
   const [drama, setDrama] = useState(initialDrama);
   const [reviews, setReviews] = useState([]);
@@ -28,6 +29,11 @@ export default function DramaDetailModal({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const [imgErr, setImgErr] = useState(false);
+
+  useEffect(() => {
+    setDrama(initialDrama);
+    setImgErr(false);
+  }, [dramaId, initialDrama]);
 
   useEffect(() => {
     let active = true;
@@ -125,6 +131,7 @@ export default function DramaDetailModal({
               <img
                 src={drama.cover}
                 alt={drama.title}
+                referrerPolicy="no-referrer"
                 onError={() => setImgErr(true)}
                 className="h-44 w-32 shrink-0 rounded-xl object-cover shadow-md ring-1 ring-zinc-200/80"
               />
@@ -237,6 +244,58 @@ export default function DramaDetailModal({
               </div>
             )}
           </div>
+
+          {/* Linked Web Novels */}
+          {Array.isArray(drama.relatedNovels) && drama.relatedNovels.length > 0 && (
+            <div className="mt-6 rounded-xl border border-amber-200/80 bg-amber-50/40 p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold text-amber-900">
+                  <BookOpen className="h-4 w-4 text-amber-700" />
+                  原著 / 关联网文（{drama.relatedNovels.length}）
+                </h3>
+                <span className="text-[11px] text-amber-700/80">点击直达小说详情</span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {drama.relatedNovels.map((rn) => (
+                  <button
+                    key={rn.novelId || rn.title}
+                    type="button"
+                    onClick={() => onJumpToNovel?.(rn)}
+                    className="group flex w-full items-center gap-3 rounded-xl bg-white p-2.5 text-left ring-1 ring-amber-200/80 transition hover:bg-amber-50/60 hover:ring-amber-300"
+                  >
+                    {rn.coverUrl ? (
+                      <img
+                        src={rn.coverUrl}
+                        alt={rn.title}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="h-14 w-10 shrink-0 rounded-md object-cover bg-zinc-100"
+                      />
+                    ) : (
+                      <div className="flex h-14 w-10 shrink-0 items-center justify-center rounded-md bg-amber-100 text-amber-700">
+                        <BookOpen className="h-4 w-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-serif text-sm font-bold text-ink group-hover:text-tomato-600">
+                        {rn.title}
+                      </p>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        {rn.author}
+                        {rn.providerName && ` · ${rn.providerName}`}
+                        {rn.effectiveRating > 0 && ` · ${Number(rn.effectiveRating).toFixed(1)}分`}
+                      </p>
+                    </div>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-tomato-600 px-2.5 py-1 text-[11px] font-medium text-white">
+                      去看原著
+                      <ArrowRight className="h-3 w-3" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="mt-7 rounded-xl border border-zinc-200/80 bg-paper p-5">
             <div className="flex items-center justify-between">

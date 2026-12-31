@@ -225,6 +225,108 @@ async function getAllNovelsCached() {
   return fetchNovelsFromFirestore();
 }
 
+const NOVEL_PROVIDER_NAMES = {
+  fanqie: '番茄小说',
+  qidian: '起点中文网',
+  qimao: '七猫中文网',
+  jjwxc: '晋江文学城',
+  changpei: '长佩文学',
+  faloo: '飞卢小说',
+  zongheng: '纵横中文网',
+  ciweimao: '刺猬猫',
+  wattpad: 'Wattpad',
+  ridibooks: 'Ridibooks',
+  kakaopage: 'KakaoPage',
+  naverseries: 'Naver Series',
+  goodnovel: 'GoodNovel',
+  novelupdates: 'NovelUpdates',
+  scribblehub: 'ScribbleHub',
+};
+
+function normalizeNovelProvider(n) {
+  const id = String(n?.provider || n?.platform || 'fanqie').trim().toLowerCase() || 'fanqie';
+  const name = String(n?.providerName || NOVEL_PROVIDER_NAMES[id] || id).trim();
+  return { id, name };
+}
+
+function stripDramaPrefix(id) {
+  return String(id || '').trim().replace(/^hongguo_/, '');
+}
+
+let cachedLinkIndexSource = null;
+let cachedLinkIndex = { dramaToNovels: new Map(), fallbackDramas: new Map() };
+
+function getDramaNovelLinkIndex(allNovels) {
+  if (cachedLinkIndexSource === allNovels) {
+    return cachedLinkIndex;
+  }
+  const dramaToNovels = new Map();
+  const fallbackDramas = new Map();
+
+  for (const n of allNovels || []) {
+    const rds = Array.isArray(n.relatedDramas) ? n.relatedDramas : [];
+    if (rds.length === 0) continue;
+    const p = normalizeNovelProvider(n);
+    const novelRef = {
+      novelId: n.id,
+      title: n.title || '',
+      author: n.author || '',
+      provider: p.id,
+      providerName: p.name,
+      effectiveRating: Number(n.effectiveRating) || 0,
+      coverUrl: n.coverUrl || n.cover || '',
+      coverTone: n.coverTone || pickTone(n.title),
+      category: n.origCategory || n.category || '',
+      wordCountWan: Number(n.wordCountWan) || 0,
+      status: n.status || '',
+    };
+
+    for (const rd of rds) {
+      const rawId = String(rd?.dramaId || rd?.id || '').trim();
+      const normId = stripDramaPrefix(rawId);
+      if (!normId) continue;
+
+      const list = dramaToNovels.get(normId) || [];
+      if (!list.some((x) => x.novelId === novelRef.novelId)) {
+        list.push(novelRef);
+        dramaToNovels.set(normId, list);
+      }
+
+      if (!HONGGUO_MAP.has(normId) && !fallbackDramas.has(normId)) {
+        const title = String(rd.dramaTitle || rd.title || n.title || '').trim();
+        const score = Number(rd.score) || 0;
+        const bestRank = Number(rd.bestRank);
+        fallbackDramas.set(normId, {
+          id: normId,
+          title,
+          cover: rd.coverUrl || rd.cover || '',
+          coverTone: pickTone(title),
+          category: n.category || '短剧改编',
+          provider: String(rd.platform || 'hongguo').trim().toLowerCase() || 'hongguo',
+          providerName: String(rd.platformName || '红果短剧').trim(),
+          eps: Number(rd.eps) || 0,
+          rating: score,
+          ratingCount: score > 0 ? 1 : 0,
+          peakHot: Number(rd.heatScore) || 0,
+          bestRank: Number.isFinite(bestRank) && bestRank > 0 && bestRank < 9000 ? bestRank : 0,
+          daysOnBoard: 0,
+          intro: n.summary ? `改编自《${n.title}》：${String(n.summary).slice(0, 180)}` : `改编自网文《${n.title}》`,
+          tags: Array.isArray(n.tags) ? n.tags.slice(0, 4) : [],
+          cast: [],
+          likeCount: 0,
+          favCount: 0,
+          reviewCount: 0,
+          newAt: '',
+        });
+      }
+    }
+  }
+
+  cachedLinkIndexSource = allNovels;
+  cachedLinkIndex = { dramaToNovels, fallbackDramas };
+  return cachedLinkIndex;
+}
+
 let seedPromise = null;
 async function ensureSeeded() {
   if (seedPromise) return seedPromise;
@@ -379,29 +481,6 @@ app.get('/api/novels', async (req, res) => {
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '50'), 10) || 50));
 
-    const NOVEL_PROVIDER_NAMES = {
-      fanqie: '番茄小说',
-      qidian: '起点中文网',
-      qimao: '七猫中文网',
-      jjwxc: '晋江文学城',
-      changpei: '长佩文学',
-      faloo: '飞卢小说',
-      zongheng: '纵横中文网',
-      ciweimao: '刺猬猫',
-      wattpad: 'Wattpad',
-      ridibooks: 'Ridibooks',
-      kakaopage: 'KakaoPage',
-      naverseries: 'Naver Series',
-      goodnovel: 'GoodNovel',
-      novelupdates: 'NovelUpdates',
-      scribblehub: 'ScribbleHub',
-    };
-    const normalizeNovelProvider = (n) => {
-      const id = String(n.provider || n.platform || 'fanqie').trim().toLowerCase() || 'fanqie';
-      const name = String(n.providerName || NOVEL_PROVIDER_NAMES[id] || id).trim();
-      return { id, name };
-    };
-
     const providerCounts = new Map();
     for (const n of allNovels) {
       const p = normalizeNovelProvider(n);
@@ -522,20 +601,36 @@ app.get('/api/novels', async (req, res) => {
 
 app.get('/api/novels/:id', async (req, res) => {
   try {
-    await ensureSeeded();
     const novelId = String(req.params.id || '').trim();
     if (!novelId || novelId.length > 100) {
       return res.status(400).json({ error: '无效的作品 ID' });
     }
-    const doc = await db.collection('novels').doc(novelId).get();
-    if (!doc.exists) {
+    const allNovels = await getAllNovelsCached();
+    let novel = allNovels.find((n) => n.id === novelId);
+    if (!novel) {
+      try {
+        const doc = await db.collection('novels').doc(novelId).get();
+        if (doc.exists) {
+          novel = { id: doc.id, ...doc.data() };
+        }
+      } catch (err) {
+        if (!isQuotaError(err)) throw err;
+      }
+    }
+    if (!novel) {
       return res.status(404).json({ error: '未找到该作品' });
     }
-    const reviewsSnap = await db.collection('reviews').where('novelId', '==', novelId).get();
-    const reviews = reviewsSnap.docs
-      .map((r) => ({ id: r.id, ...r.data() }))
-      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-    res.json({ novel: { id: doc.id, ...doc.data() }, reviews });
+    let reviews = [];
+    try {
+      const reviewsSnap = await db.collection('reviews').where('novelId', '==', novelId).get();
+      reviews = reviewsSnap.docs
+        .map((r) => ({ id: r.id, ...r.data() }))
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    } catch (err) {
+      if (!isQuotaError(err)) throw err;
+    }
+    const p = normalizeNovelProvider(novel);
+    res.json({ novel: { ...novel, provider: p.id, providerName: p.name }, reviews });
   } catch (err) {
     console.error('GET /api/novels/:id error:', err);
     res.status(500).json({ error: '读取作品详情失败' });
@@ -988,6 +1083,9 @@ app.get('/api/dramas', async (req, res) => {
       return (b.peakHot || 0) - (a.peakHot || 0);
     });
 
+    const allNovels = await getAllNovelsCached().catch(() => []);
+    const { dramaToNovels } = getDramaNovelLinkIndex(allNovels);
+
     const filteredTotal = filtered.length;
     const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize));
     const safePage = Math.min(page, totalPages);
@@ -995,11 +1093,14 @@ app.get('/api/dramas', async (req, res) => {
     const paged = filtered.slice(start, start + pageSize).map((d, idx) => {
       const p = normalizeDramaProvider(d);
       const rawIntro = String(d.intro || '');
+      const linkedNovels = dramaToNovels.get(stripDramaPrefix(d.id)) || [];
       return {
         ...d,
         intro: rawIntro.length > 140 ? `${rawIntro.slice(0, 140)}…` : rawIntro,
         provider: p.id,
         providerName: p.name,
+        relatedNovels: linkedNovels,
+        relatedNovelCount: linkedNovels.length,
         rank: start + idx + 1,
       };
     });
@@ -1026,18 +1127,31 @@ app.get('/api/dramas', async (req, res) => {
 
 app.get('/api/dramas/:id', async (req, res) => {
   try {
-    const dramaId = String(req.params.id || '').trim();
-    const base = HONGGUO_MAP.get(dramaId);
+    const rawId = String(req.params.id || '').trim();
+    const dramaId = stripDramaPrefix(rawId);
+    const allNovels = await getAllNovelsCached().catch(() => []);
+    const { dramaToNovels, fallbackDramas } = getDramaNovelLinkIndex(allNovels);
+    const base = HONGGUO_MAP.get(rawId) || HONGGUO_MAP.get(dramaId) || fallbackDramas.get(dramaId);
     if (!base) return res.status(404).json({ error: '未找到该短剧' });
-    const reviewsSnap = await db.collection('reviews').where('novelId', '==', `hg_${dramaId}`).get();
-    const reviews = reviewsSnap.docs
-      .map((r) => ({ id: r.id, ...r.data() }))
-      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    let reviews = [];
+    try {
+      const reviewsSnap = await db.collection('reviews').where('novelId', '==', `hg_${dramaId}`).get();
+      reviews = reviewsSnap.docs
+        .map((r) => ({ id: r.id, ...r.data() }))
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    } catch (err) {
+      if (!isQuotaError(err)) throw err;
+    }
     const sum = reviews.reduce((s, r) => s + (Number(r.score) || 0), 0);
     const count = reviews.length;
-    const tempAgg = new Map([[dramaId, { sum, count }]]);
+    const tempAgg = new Map([[base.id, { sum, count }]]);
+    const linkedNovels = dramaToNovels.get(dramaId) || [];
     res.json({
-      drama: decorateDrama(base, tempAgg),
+      drama: {
+        ...decorateDrama(base, tempAgg),
+        relatedNovels: linkedNovels,
+        relatedNovelCount: linkedNovels.length,
+      },
       reviews,
     });
   } catch (err) {

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Film,
   Flame,
+  BookOpen,
 } from 'lucide-react';
 import BookCover from './BookCover.jsx';
 import DramaDetailModal from './DramaDetailModal.jsx';
@@ -60,7 +61,7 @@ function DramaPoster({ drama, size = 'list' }) {
   return <BookCover title={drama.title} author="红果" tone={drama.coverTone} size={size} />;
 }
 
-export default function HongguoSection({ user, onRequireSignIn, bookmarks, onToggleBookmark }) {
+export default function HongguoSection({ user, onRequireSignIn, bookmarks, onToggleBookmark, onJumpToNovel }) {
   const [dramas, setDramas] = useState([]);
   const [stats, setStats] = useState({
     totalRatedCount: 0,
@@ -386,6 +387,22 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
                               {drama.providerName}
                             </span>
                           )}
+                          {Array.isArray(drama.relatedNovels) && drama.relatedNovels.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onJumpToNovel?.(drama.relatedNovels[0]);
+                              }}
+                              title={`查看原著网文：${drama.relatedNovels[0].title}`}
+                              className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200/90 transition hover:bg-amber-100"
+                            >
+                              <BookOpen className="h-2.5 w-2.5" />
+                              {drama.relatedNovels.length > 1
+                                ? `有原著×${drama.relatedNovels.length}`
+                                : '有原著网文'}
+                            </button>
+                          )}
                           {drama.daysOnBoard > 0 && (
                             <span className="text-[11px] text-zinc-400">
                               在榜{drama.daysOnBoard}天
@@ -545,6 +562,10 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
           isBookmarked={Boolean(bookmarks[`hg_${selectedDrama.id}`])}
           onToggleBookmark={(d) => onToggleBookmark({ id: `hg_${d.id}`, title: d.title })}
           onReviewSaved={() => loadDramas()}
+          onJumpToNovel={(rn) => {
+            setSelectedDrama(null);
+            onJumpToNovel?.(rn);
+          }}
         />
       )}
     </>
