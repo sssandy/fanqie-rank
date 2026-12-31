@@ -340,7 +340,7 @@ export default function App() {
 
             <button
               onClick={() => setShowAddModal(true)}
-              className="inline-flex items-center gap-1 rounded-full bg-tomato-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-tomato-700"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-tomato-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-tomato-700 sm:px-3.5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">推荐新书</span>
@@ -351,7 +351,7 @@ export default function App() {
               <button
                 onClick={handleSignOut}
                 title={`退出登录 (${user.email})`}
-                className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 ring-1 ring-inset ring-zinc-200 transition hover:bg-zinc-50"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 ring-1 ring-inset ring-zinc-200 transition hover:bg-zinc-50"
               >
                 <span className="hidden max-w-[90px] truncate lg:inline">
                   {user.displayName || user.email?.split('@')[0]}
@@ -361,7 +361,7 @@ export default function App() {
             ) : (
               <button
                 onClick={handleSignIn}
-                className="inline-flex items-center gap-1.5 rounded-full bg-ink px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-ink px-3 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800 sm:gap-1.5 sm:px-3.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
                 <span>登录</span>
@@ -726,6 +726,7 @@ export default function App() {
                           title={book.title}
                           author={book.author}
                           tone={book.coverTone}
+                          coverUrl={book.coverUrl || book.cover || ''}
                           size="list"
                         />
                         <span

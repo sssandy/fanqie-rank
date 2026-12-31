@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 const TONE_MAP = {
   crimson: 'from-[#8E1C22] via-[#B42A32] to-[#5E1115] text-[#FCEAEA]',
@@ -23,8 +23,42 @@ const TONE_MAP = {
   forest: 'from-[#1E3F2E] via-[#2A5740] to-[#12261C] text-[#E7F2EC]',
 };
 
-export default function BookCover({ title = '', author = '', tone = 'crimson', size = 'md' }) {
+export default function BookCover({
+  title = '',
+  author = '',
+  tone = 'crimson',
+  size = 'md',
+  coverUrl = '',
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [coverUrl]);
+
   const palette = TONE_MAP[tone] || TONE_MAP.crimson;
+  const imgDims =
+    size === 'lg'
+      ? 'w-28 h-40 sm:w-32 sm:h-44 rounded-xl shadow-lg'
+      : size === 'list'
+      ? 'w-[88px] h-[122px] sm:w-[92px] sm:h-[128px] rounded-xl shadow-md'
+      : size === 'sm'
+      ? 'w-14 h-[78px] rounded-md shadow-sm'
+      : 'w-[76px] h-[106px] rounded-lg shadow-md';
+
+  if (coverUrl && !imgFailed) {
+    return (
+      <img
+        src={coverUrl}
+        alt={title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`shrink-0 object-cover bg-zinc-100 ring-1 ring-zinc-200/70 ${imgDims}`}
+      />
+    );
+  }
+
   const dims =
     size === 'lg'
       ? 'w-28 h-40 sm:w-32 sm:h-44 p-3 rounded-xl shadow-lg'

@@ -50,6 +50,7 @@ function DramaPoster({ drama, size = 'list' }) {
         src={drama.cover}
         alt={drama.title}
         loading="lazy"
+        referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
         className={cls}
       />

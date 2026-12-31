@@ -122,7 +122,13 @@ export default function BookDetailModal({
         <div className="p-6 sm:p-8">
           {/* Header */}
           <div className="flex flex-col gap-5 sm:flex-row">
-            <BookCover title={novel.title} author={novel.author} tone={novel.coverTone} size="lg" />
+            <BookCover
+              title={novel.title}
+              author={novel.author}
+              tone={novel.coverTone}
+              coverUrl={novel.coverUrl || novel.cover || ''}
+              size="lg"
+            />
             <div className="min-w-0 flex-1 pr-6">
               <div className="flex flex-wrap items-center gap-2">
                 {novel.isPeak && (
