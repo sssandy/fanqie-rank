@@ -28,13 +28,17 @@ export default function BookCover({ title = '', author = '', tone = 'crimson', s
   const dims =
     size === 'lg'
       ? 'w-28 h-40 sm:w-32 sm:h-44 p-3 rounded-xl shadow-lg'
+      : size === 'list'
+      ? 'w-[88px] h-[122px] sm:w-[92px] sm:h-[128px] p-2.5 rounded-xl shadow-md'
       : size === 'sm'
-      ? 'w-12 h-[66px] p-1.5 rounded-md shadow-sm'
-      : 'w-16 h-[88px] p-2 rounded-lg shadow-md';
+      ? 'w-14 h-[78px] p-1.5 rounded-md shadow-sm'
+      : 'w-[76px] h-[106px] p-2 rounded-lg shadow-md';
 
   const titleClass =
     size === 'lg'
       ? 'text-base leading-snug line-clamp-3'
+      : size === 'list'
+      ? 'text-[13px] sm:text-sm leading-snug line-clamp-3'
       : size === 'sm'
       ? 'text-[10px] leading-tight line-clamp-2'
       : 'text-xs leading-tight line-clamp-3';
@@ -44,13 +48,15 @@ export default function BookCover({ title = '', author = '', tone = 'crimson', s
       className={`relative shrink-0 overflow-hidden bg-gradient-to-br ${palette} ${dims} flex flex-col justify-between select-none ring-1 ring-inset ring-white/15`}
     >
       <div className="pointer-events-none absolute inset-y-0 left-0 w-1.5 bg-black/20" />
-      <div className="pointer-events-none absolute right-2 top-2 h-8 w-8 rounded-full border border-white/15" />
-      <div className="relative pl-1">
+      <div className="pointer-events-none absolute right-2 top-2 h-9 w-9 rounded-full border border-white/15" />
+      <div className={`relative pl-1 ${size === 'list' ? 'pt-5 sm:pt-1' : ''}`}>
         <p className={`font-serif font-bold tracking-wide ${titleClass}`}>{title}</p>
       </div>
       {size !== 'sm' && (
         <div className="relative pl-1 flex items-center justify-between gap-1">
-          <span className="text-[10px] opacity-80 truncate">{author}</span>
+          <span className={`${size === 'list' ? 'text-[11px]' : 'text-[10px]'} opacity-85 truncate`}>
+            {author}
+          </span>
         </div>
       )}
     </div>

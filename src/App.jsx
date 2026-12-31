@@ -266,22 +266,8 @@ export default function App() {
     return novels.filter((n) => bookmarks[n.id]);
   }, [novels, onlyBookmarks, bookmarks]);
 
-  const showPodium =
-    channel === '全部' &&
-    page === 1 &&
-    sortBy === 'rating' &&
-    category === '全部' &&
-    status === '全部' &&
-    minRating === 0 &&
-    minWords === 0 &&
-    !queryText &&
-    !onlyBookmarks &&
-    displayedNovels.length >= 3 &&
-    Number(displayedNovels[0]?.effectiveRating) > 0;
-
   const isOwner = Boolean(OWNER_EMAIL && user && user.email === OWNER_EMAIL);
 
-  const podium = showPodium ? displayedNovels.slice(0, 3) : [];
   const standaloneUrl = typeof window !== 'undefined' ? window.location.href : '#';
 
   return (
@@ -496,63 +482,6 @@ export default function App() {
           />
         </div>
 
-        {/* TOP 3 Podium */}
-        {showPodium && (
-          <section className="mb-8 grid gap-4 md:grid-cols-3">
-            {podium.map((book, idx) => (
-              <div
-                key={book.id}
-                onClick={() => setSelectedNovel(book)}
-                className={`group relative cursor-pointer overflow-hidden rounded-2xl bg-white p-5 ring-1 transition hover:-translate-y-0.5 hover:shadow-lg ${
-                  idx === 0
-                    ? 'ring-amber-300 shadow-md shadow-amber-100/60'
-                    : 'ring-zinc-200/80 shadow-sm'
-                }`}
-              >
-                <div className="flex items-start justify-between">
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                      idx === 0
-                        ? 'bg-amber-400 text-amber-950'
-                        : idx === 1
-                        ? 'bg-zinc-200 text-zinc-800'
-                        : 'bg-orange-100 text-orange-800'
-                    }`}
-                  >
-                    TOP {idx + 1}
-                  </span>
-                  <div className="text-right">
-                    <span className="font-serif text-3xl font-bold leading-none text-tomato-600">
-                      {formatScore(book.effectiveRating)}
-                    </span>
-                    <span className="ml-0.5 text-xs text-zinc-400">分</span>
-                  </div>
-                </div>
-
-                <div className="mt-4 flex gap-3.5">
-                  <BookCover title={book.title} author={book.author} tone={book.coverTone} />
-                  <div className="min-w-0 flex-1">
-                    <h2 className="truncate font-serif text-base font-bold text-ink group-hover:text-tomato-600 transition">
-                      {book.title}
-                    </h2>
-                    <p className="mt-0.5 text-xs text-zinc-500">
-                      {book.author} · {book.category}
-                    </p>
-                    <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-zinc-500">
-                      {book.summary}
-                    </p>
-                    <div className="mt-2.5 flex items-center gap-2 text-[11px] text-zinc-400">
-                      <span>{formatWanCount((book.ratingCount || 0) + (book.communityCount || 0))} 人评</span>
-                      <span>·</span>
-                      <span>{book.status}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </section>
-        )}
-
         {/* Filter Toolbar */}
         <section className="mb-5 space-y-3">
           <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
@@ -740,7 +669,7 @@ export default function App() {
           </div>
         ) : (
           <section className="overflow-hidden rounded-2xl bg-white ring-1 ring-zinc-200/70 shadow-sm">
-            <div className="hidden grid-cols-[56px_1fr_110px_110px_110px_44px] items-center border-b border-zinc-100 bg-zinc-50/70 px-5 py-2.5 text-[11px] font-medium text-zinc-400 sm:grid">
+            <div className="hidden grid-cols-[52px_1fr_104px_108px_108px_44px] items-center border-b border-zinc-100 bg-zinc-50/70 px-5 py-2.5 text-[11px] font-medium text-zinc-400 sm:grid">
               <span>排名</span>
               <span>作品信息</span>
               <span className="text-right">绝对评分</span>
@@ -758,103 +687,142 @@ export default function App() {
                 const scorePct = hasScore
                   ? Math.max(0, Math.min(100, ((Number(book.effectiveRating) || 0) - 8) / 2 * 100))
                   : 0;
+                const rankBadgeCls =
+                  book.rank === 1
+                    ? 'bg-amber-400 text-amber-950'
+                    : book.rank === 2
+                    ? 'bg-zinc-200 text-zinc-800'
+                    : book.rank === 3
+                    ? 'bg-orange-100 text-orange-800'
+                    : 'text-zinc-400';
+                const mobileRankBadgeCls =
+                  book.rank === 1
+                    ? 'bg-amber-400 text-amber-950'
+                    : book.rank === 2
+                    ? 'bg-zinc-100 text-zinc-900'
+                    : book.rank === 3
+                    ? 'bg-orange-200 text-orange-950'
+                    : 'bg-black/65 text-white';
 
                 return (
                   <li
                     key={book.id}
                     onClick={() => setSelectedNovel(book)}
-                    className="group cursor-pointer px-4 py-4 transition hover:bg-paper/80 sm:grid sm:grid-cols-[56px_1fr_110px_110px_110px_44px] sm:items-center sm:px-5"
+                    className="group cursor-pointer px-3.5 py-3.5 transition hover:bg-paper/80 active:bg-paper sm:grid sm:grid-cols-[52px_1fr_104px_108px_108px_44px] sm:items-center sm:px-5 sm:py-4"
                   >
-                    {/* Rank */}
-                    <div className="mb-2 flex items-center justify-between sm:mb-0 sm:block">
+                    {/* Desktop Rank */}
+                    <div className="hidden sm:block">
                       <span
-                        className={`inline-flex h-7 w-7 items-center justify-center rounded-lg font-serif text-sm font-bold ${
-                          book.rank === 1
-                            ? 'bg-amber-400 text-amber-950'
-                            : book.rank === 2
-                            ? 'bg-zinc-200 text-zinc-800'
-                            : book.rank === 3
-                            ? 'bg-orange-100 text-orange-800'
-                            : 'text-zinc-400'
-                        }`}
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg font-serif text-sm font-bold ${rankBadgeCls}`}
                       >
                         {book.rank}
                       </span>
+                    </div>
 
-                      <div className="flex items-center gap-2 sm:hidden">
-                        {hasScore ? (
-                          <span className="inline-flex items-baseline gap-0.5 font-serif text-xl font-bold text-tomato-600">
-                            {formatScore(book.effectiveRating)}
-                            <span className="text-[11px] font-sans font-normal text-zinc-400">分</span>
-                          </span>
-                        ) : (
-                          <span className="rounded bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-500">
-                            待评分
-                          </span>
-                        )}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleBookmark(book);
-                          }}
-                          className="rounded-lg p-1.5 hover:bg-zinc-100"
-                          aria-label="收藏"
+                    {/* Cover + Info (mobile-first large cover layout) */}
+                    <div className="flex min-w-0 items-stretch gap-3.5 sm:items-center sm:gap-4 sm:pr-4">
+                      <div className="relative shrink-0">
+                        <BookCover
+                          title={book.title}
+                          author={book.author}
+                          tone={book.coverTone}
+                          size="list"
+                        />
+                        <span
+                          className={`absolute left-1.5 top-1.5 inline-flex min-w-[24px] items-center justify-center rounded-md px-1.5 py-0.5 font-serif text-[11px] font-bold leading-none shadow-sm backdrop-blur-sm sm:hidden ${mobileRankBadgeCls}`}
                         >
-                          <Bookmark
-                            className={`h-4 w-4 ${
-                              bookmarked ? 'fill-amber-500 text-amber-500' : 'text-zinc-400'
+                          {book.rank}
+                        </span>
+                      </div>
+
+                      <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <h3 className="line-clamp-2 font-serif text-[15px] font-bold leading-snug text-ink transition group-hover:text-tomato-600 sm:truncate sm:text-base">
+                                {book.title}
+                              </h3>
+                            </div>
+
+                            {/* Mobile Score + Bookmark */}
+                            <div className="flex shrink-0 items-center gap-1 sm:hidden">
+                              {hasScore ? (
+                                <span className="inline-flex items-baseline gap-0.5 rounded-lg bg-tomato-50 px-1.5 py-0.5 font-serif text-[17px] font-bold leading-tight text-tomato-600">
+                                  {formatScore(book.effectiveRating)}
+                                  <span className="font-sans text-[10px] font-normal text-tomato-500/80">
+                                    分
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-500">
+                                  待评分
+                                </span>
+                              )}
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleBookmark(book);
+                                }}
+                                className="-mr-1.5 flex h-8 w-8 items-center justify-center rounded-lg active:bg-zinc-100"
+                                aria-label={bookmarked ? '取消收藏' : '加入书单'}
+                              >
+                                <Bookmark
+                                  className={`h-4 w-4 ${
+                                    bookmarked ? 'fill-amber-500 text-amber-500' : 'text-zinc-400'
+                                  }`}
+                                />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-zinc-500">
+                            <span>{book.author}</span>
+                            <span className="text-zinc-300">·</span>
+                            <span>{book.origCategory || book.category}</span>
+                            {book.isPeak && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
+                                <Sparkles className="h-2.5 w-2.5" />
+                                巅峰榜
+                              </span>
+                            )}
+                            {book.tags?.slice(0, 2).map((t) => (
+                              <span key={t} className="hidden text-[11px] text-zinc-400 lg:inline">
+                                #{t}
+                              </span>
+                            ))}
+                          </div>
+
+                          <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-500/90">
+                            {book.summary}
+                          </p>
+                        </div>
+
+                        {/* Mobile Bottom Meta */}
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 sm:hidden">
+                          {book.wordCountWan > 0 && (
+                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-medium text-zinc-600">
+                              {book.wordCountWan}万字
+                            </span>
+                          )}
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-medium ${
+                              book.status === '已完结'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-sky-50 text-sky-700'
                             }`}
-                          />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Info */}
-                    <div className="flex min-w-0 items-center gap-3.5 pr-3">
-                      <BookCover
-                        title={book.title}
-                        author={book.author}
-                        tone={book.coverTone}
-                        size="sm"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <h3 className="truncate font-serif text-[15px] font-bold text-ink transition group-hover:text-tomato-600">
-                            {book.title}
-                          </h3>
-                          {book.isPeak && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
-                              <Sparkles className="h-2.5 w-2.5" />
-                              巅峰榜
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 text-xs text-zinc-500">
-                          {book.author}
-                          <span className="mx-1.5 text-zinc-300">·</span>
-                          {book.origCategory || book.category}
-                          {book.tags?.slice(0, 2).map((t) => (
-                            <span key={t} className="ml-1.5 hidden text-[11px] text-zinc-400 lg:inline">
-                              #{t}
-                            </span>
-                          ))}
-                        </p>
-                        <p className="mt-1 line-clamp-1 text-xs text-zinc-400">{book.summary}</p>
-                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-zinc-400 sm:hidden">
-                          <span>{formatWanCount(readsTotal)} 在读</span>
-                          {totalRaters > 0 && (
-                            <>
-                              <span>·</span>
-                              <span>{formatWanCount(totalRaters)} 人评</span>
-                            </>
-                          )}
-                          <span>·</span>
-                          <span>{book.status}</span>
+                          >
+                            {book.status}
+                          </span>
+                          <span className="text-zinc-400">
+                            {totalRaters > 0
+                              ? `${formatWanCount(totalRaters)} 人评`
+                              : `${formatWanCount(readsTotal)} 在读`}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Absolute Rating */}
+                    {/* Desktop Absolute Rating */}
                     <div className="hidden text-right sm:block">
                       {hasScore ? (
                         <>
@@ -878,7 +846,7 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Rating Count / Reads */}
+                    {/* Desktop Rating Count / Reads */}
                     <div className="hidden text-right text-xs sm:block">
                       {totalRaters > 0 ? (
                         <>
@@ -895,7 +863,7 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Word count & status */}
+                    {/* Desktop Word count & status */}
                     <div className="hidden text-right text-xs sm:block">
                       <p className="font-medium text-zinc-700">
                         {book.wordCountWan > 0 ? `${book.wordCountWan} 万字` : `${formatWanCount(readsTotal)} 在读`}
@@ -909,7 +877,7 @@ export default function App() {
                       </span>
                     </div>
 
-                    {/* Bookmark */}
+                    {/* Desktop Bookmark */}
                     <div className="hidden justify-center sm:flex">
                       <button
                         onClick={(e) => {
