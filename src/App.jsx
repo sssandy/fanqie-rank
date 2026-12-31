@@ -89,7 +89,7 @@ export default function App() {
 
   // Channel, Provider & Filters
   const [activePlatform, setActivePlatform] = useState('novel');
-  const [novelProvider, setNovelProvider] = useState('all');
+  const [novelProvider, setNovelProvider] = useState('fanqie');
   const [novelProviders, setNovelProviders] = useState([]);
   const [channel, setChannel] = useState('全部');
   const [category, setCategory] = useState('全部');
@@ -98,7 +98,7 @@ export default function App() {
   const [minWords, setMinWords] = useState(0);
   const [wordFilterMode, setWordFilterMode] = useState('all');
   const [customMinWords, setCustomMinWords] = useState('');
-  const [webOnly, setWebOnly] = useState(false);
+  const [webOnly, setWebOnly] = useState(true);
   const [sortBy, setSortBy] = useState('rating');
   const [searchInput, setSearchInput] = useState('');
   const [queryText, setQueryText] = useState('');
@@ -106,7 +106,7 @@ export default function App() {
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({
     page: 1,
-    pageSize: 50,
+    pageSize: 20,
     filteredTotal: 0,
     totalPages: 1,
   });
