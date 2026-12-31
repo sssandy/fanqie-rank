@@ -299,6 +299,7 @@ app.get('/api/novels', async (req, res) => {
 
     // View mode: 'all' (unified library, default) | 'rated' (strict >= 9.0)
     const view = String(req.query.view || 'all').trim();
+    const provider = String(req.query.provider || 'all').trim();
     const category = String(req.query.category || '全部').trim();
     const channel = String(req.query.channel || '全部').trim();
     const status = String(req.query.status || '全部').trim();
@@ -309,6 +310,27 @@ app.get('/api/novels', async (req, res) => {
     const sort = String(req.query.sort || 'rating').trim();
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '50'), 10) || 50));
+
+    const NOVEL_PROVIDER_NAMES = {
+      fanqie: '番茄小说',
+      qidian: '起点中文网',
+      qimao: '七猫中文网',
+      jjwxc: '晋江文学城',
+    };
+    const normalizeNovelProvider = (n) => {
+      const id = String(n.provider || n.platform || 'fanqie').trim().toLowerCase() || 'fanqie';
+      const name = String(n.providerName || NOVEL_PROVIDER_NAMES[id] || id).trim();
+      return { id, name };
+    };
+
+    const providerCounts = new Map();
+    for (const n of allNovels) {
+      const p = normalizeNovelProvider(n);
+      const prev = providerCounts.get(p.id) || { id: p.id, name: p.name, count: 0 };
+      prev.count += 1;
+      providerCounts.set(p.id, prev);
+    }
+    const providers = Array.from(providerCounts.values()).sort((a, b) => b.count - a.count);
 
     const PUBLISHED_ORIG_CATS = new Set([
       '精品小说', '文学经典', '历史', '影视小说', '个人成长',
@@ -327,6 +349,9 @@ app.get('/api/novels', async (req, res) => {
 
     let filtered = view === 'rated' ? [...ratedNovels] : [...allNovels];
 
+    if (provider && provider !== 'all' && provider !== '全部') {
+      filtered = filtered.filter((n) => normalizeNovelProvider(n).id === provider);
+    }
     if (webOnly) {
       filtered = filtered.filter((n) => !isPublishedBook(n));
     }
@@ -379,13 +404,19 @@ app.get('/api/novels', async (req, res) => {
     const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize));
     const safePage = Math.min(page, totalPages);
     const start = (safePage - 1) * pageSize;
-    const paged = filtered.slice(start, start + pageSize).map((n, idx) => ({
-      ...n,
-      rank: start + idx + 1,
-    }));
+    const paged = filtered.slice(start, start + pageSize).map((n, idx) => {
+      const p = normalizeNovelProvider(n);
+      return {
+        ...n,
+        provider: p.id,
+        providerName: p.name,
+        rank: start + idx + 1,
+      };
+    });
 
     res.json({
       novels: paged,
+      providers,
       pagination: {
         page: safePage,
         pageSize,
@@ -807,6 +838,7 @@ app.get('/api/dramas', async (req, res) => {
         : 0;
     const totalReviews = allDramas.reduce((s, d) => s + (d.communityCount || 0), 0);
 
+    const provider = String(req.query.provider || 'all').trim();
     const category = String(req.query.category || '全部').trim();
     const minRating = Number(req.query.minRating || 0);
     const q = String(req.query.q || '').trim().toLowerCase();
@@ -814,7 +846,30 @@ app.get('/api/dramas', async (req, res) => {
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const pageSize = Math.min(100, Math.max(10, parseInt(String(req.query.pageSize || '50'), 10) || 50));
 
+    const DRAMA_PROVIDER_NAMES = {
+      hongguo: '红果短剧',
+      douyin: '抖音短剧',
+      kuaishou: '快手星芒',
+    };
+    const normalizeDramaProvider = (d) => {
+      const id = String(d.provider || d.platform || 'hongguo').trim().toLowerCase() || 'hongguo';
+      const name = String(d.providerName || DRAMA_PROVIDER_NAMES[id] || id).trim();
+      return { id, name };
+    };
+
+    const providerCounts = new Map();
+    for (const d of allDramas) {
+      const p = normalizeDramaProvider(d);
+      const prev = providerCounts.get(p.id) || { id: p.id, name: p.name, count: 0 };
+      prev.count += 1;
+      providerCounts.set(p.id, prev);
+    }
+    const providers = Array.from(providerCounts.values()).sort((a, b) => b.count - a.count);
+
     let filtered = allDramas;
+    if (provider && provider !== 'all' && provider !== '全部') {
+      filtered = filtered.filter((d) => normalizeDramaProvider(d).id === provider);
+    }
     if (category && category !== '全部') {
       filtered = filtered.filter((d) => d.category === category);
     }
@@ -855,13 +910,19 @@ app.get('/api/dramas', async (req, res) => {
     const totalPages = Math.max(1, Math.ceil(filteredTotal / pageSize));
     const safePage = Math.min(page, totalPages);
     const start = (safePage - 1) * pageSize;
-    const paged = filtered.slice(start, start + pageSize).map((d, idx) => ({
-      ...d,
-      rank: start + idx + 1,
-    }));
+    const paged = filtered.slice(start, start + pageSize).map((d, idx) => {
+      const p = normalizeDramaProvider(d);
+      return {
+        ...d,
+        provider: p.id,
+        providerName: p.name,
+        rank: start + idx + 1,
+      };
+    });
 
     res.json({
       dramas: paged,
+      providers,
       pagination: { page: safePage, pageSize, filteredTotal, totalPages },
       stats: {
         totalRatedCount: totalCount,

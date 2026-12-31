@@ -72,6 +72,8 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
 
+  const [dramaProvider, setDramaProvider] = useState('all');
+  const [dramaProviders, setDramaProviders] = useState([]);
   const [category, setCategory] = useState('全部');
   const [minRating, setMinRating] = useState(0);
   const [sortBy, setSortBy] = useState('rating');
@@ -97,13 +99,14 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
 
   useEffect(() => {
     setPage(1);
-  }, [category, minRating, sortBy]);
+  }, [dramaProvider, category, minRating, sortBy]);
 
   const loadDramas = useCallback(async () => {
     setLoading(true);
     setFetchError('');
     try {
       const params = new URLSearchParams();
+      if (dramaProvider && dramaProvider !== 'all') params.set('provider', dramaProvider);
       if (category !== '全部') params.set('category', category);
       if (minRating > 0) params.set('minRating', String(minRating));
       if (queryText) params.set('q', queryText);
@@ -111,9 +114,10 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
       params.set('page', String(page));
       params.set('pageSize', '50');
       const res = await fetch(`/api/dramas?${params.toString()}`);
-      if (!res.ok) throw new Error('获取红果短剧榜单失败');
+      if (!res.ok) throw new Error('获取短剧榜单失败');
       const data = await res.json();
       setDramas(data.dramas || []);
+      if (Array.isArray(data.providers)) setDramaProviders(data.providers);
       if (data.pagination) setPagination(data.pagination);
       if (data.stats) setStats(data.stats);
     } catch (err) {
@@ -121,7 +125,7 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
     } finally {
       setLoading(false);
     }
-  }, [category, minRating, queryText, sortBy, page]);
+  }, [dramaProvider, category, minRating, queryText, sortBy, page]);
 
   useEffect(() => {
     loadDramas();
@@ -129,39 +133,63 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
 
   return (
     <>
-      <section className="flex flex-col justify-between gap-6 pb-7 md:flex-row md:items-end">
-        <div>
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 ring-1 ring-inset ring-rose-100">
-            <Film className="h-3.5 w-3.5" />
-            红果短剧 · 绝对用户评分榜
-          </div>
-          <h1 className="mt-3 font-serif text-3xl font-bold tracking-tight text-ink sm:text-4xl">
-            筛出高口碑必看短剧
-          </h1>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-zinc-500">
-            汇总红果短剧真实上榜剧目与评分/热度数据，默认严格按<strong>绝对用户评分从高到低</strong>排列（同分按评分人数与峰值热度降序）。
-          </p>
+      {/* Secondary Provider Switcher (二级厂商) + Compact Stats */}
+      <section className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
+          <button
+            type="button"
+            onClick={() => setDramaProvider('all')}
+            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+              dramaProvider === 'all'
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'bg-white text-zinc-700 ring-1 ring-inset ring-zinc-200 hover:bg-zinc-50'
+            }`}
+          >
+            全部厂商
+          </button>
+          {(dramaProviders.length > 0
+            ? dramaProviders
+            : [{ id: 'hongguo', name: '红果短剧', count: stats.totalCatalogCount }]
+          ).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => setDramaProvider(p.id)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                dramaProvider === p.id
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'bg-white text-zinc-700 ring-1 ring-inset ring-zinc-200 hover:bg-zinc-50'
+              }`}
+            >
+              <span>{p.name}</span>
+              {p.count > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                    dramaProvider === p.id ? 'bg-white/20 text-white' : 'bg-zinc-100 text-zinc-500'
+                  }`}
+                >
+                  {p.count.toLocaleString()}
+                </span>
+              )}
+            </button>
+          ))}
         </div>
 
-        <div className="grid grid-cols-3 gap-3 sm:gap-4 shrink-0">
-          <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-zinc-200/70">
-            <p className="text-[11px] text-zinc-400">≥9.0 高分</p>
-            <p className="mt-0.5 font-serif text-xl font-bold text-tomato-600">
-              {stats.totalRatedCount}
-            </p>
-          </div>
-          <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-zinc-200/70">
-            <p className="text-[11px] text-zinc-400">上榜剧库</p>
-            <p className="mt-0.5 font-serif text-xl font-bold text-ink">
-              {stats.totalCatalogCount}
-            </p>
-          </div>
-          <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-zinc-200/70">
-            <p className="text-[11px] text-zinc-400">高分均分</p>
-            <p className="mt-0.5 font-serif text-xl font-bold text-emerald-700">
+        <div className="flex shrink-0 items-center gap-3 text-xs text-zinc-500">
+          <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 ring-1 ring-zinc-200/70">
+            <span className="text-zinc-400">≥9.0</span>
+            <strong className="font-serif text-sm text-rose-600">{stats.totalRatedCount}</strong>
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 ring-1 ring-zinc-200/70">
+            <span className="text-zinc-400">总数</span>
+            <strong className="font-serif text-sm text-ink">{stats.totalCatalogCount}</strong>
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 ring-1 ring-zinc-200/70">
+            <span className="text-zinc-400">均分</span>
+            <strong className="font-serif text-sm text-emerald-700">
               {stats.avgRating ? stats.avgRating.toFixed(2) : '—'}
-            </p>
-          </div>
+            </strong>
+          </span>
         </div>
       </section>
 
@@ -352,6 +380,11 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
                           <span>{drama.category}</span>
                           <span className="text-zinc-300">·</span>
                           <span>{drama.eps}集</span>
+                          {dramaProvider === 'all' && drama.providerName && (
+                            <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+                              {drama.providerName}
+                            </span>
+                          )}
                           {drama.daysOnBoard > 0 && (
                             <span className="text-[11px] text-zinc-400">
                               在榜{drama.daysOnBoard}天
@@ -498,7 +531,7 @@ export default function HongguoSection({ user, onRequireSignIn, bookmarks, onTog
       )}
 
       <footer className="mt-10 border-t border-zinc-200/70 pt-6 text-center text-xs leading-relaxed text-zinc-400">
-        <p>红果短剧高分榜 · 按用户评分排序，数据更新至 {stats.snapshotDate}</p>
+        <p>口碑榜 · 小说 / 短剧绝对评分排行榜 · 数据仅供参考</p>
       </footer>
 
       {selectedDrama && (

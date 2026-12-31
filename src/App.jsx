@@ -86,8 +86,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
 
-  // Platform & Filters
+  // Channel, Provider & Filters
   const [activePlatform, setActivePlatform] = useState('novel');
+  const [novelProvider, setNovelProvider] = useState('all');
+  const [novelProviders, setNovelProviders] = useState([]);
   const [channel, setChannel] = useState('全部');
   const [category, setCategory] = useState('全部');
   const [status, setStatus] = useState('全部');
@@ -200,7 +202,7 @@ export default function App() {
 
   useEffect(() => {
     setPage(1);
-  }, [channel, category, status, minRating, minWords, webOnly, sortBy]);
+  }, [novelProvider, channel, category, status, minRating, minWords, webOnly, sortBy]);
 
   const loadNovels = useCallback(async () => {
     setLoading(true);
@@ -208,6 +210,7 @@ export default function App() {
     try {
       const params = new URLSearchParams();
       params.set('view', 'all');
+      if (novelProvider && novelProvider !== 'all') params.set('provider', novelProvider);
       if (channel !== '全部') params.set('channel', channel);
       if (category !== '全部') params.set('category', category);
       if (status !== '全部') params.set('status', status);
@@ -223,6 +226,7 @@ export default function App() {
       if (!res.ok) throw new Error('获取榜单数据失败');
       const data = await res.json();
       setNovels(data.novels || []);
+      if (Array.isArray(data.providers)) setNovelProviders(data.providers);
       if (data.pagination) setPagination(data.pagination);
       if (data.stats) setStats(data.stats);
     } catch (err) {
@@ -230,7 +234,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [channel, category, status, minRating, minWords, webOnly, queryText, sortBy, page]);
+  }, [novelProvider, channel, category, status, minRating, minWords, webOnly, queryText, sortBy, page]);
 
   useEffect(() => {
     loadNovels();
@@ -275,19 +279,26 @@ export default function App() {
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 border-b border-zinc-200/70 bg-paper/90 backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-tomato-600 text-white shadow-sm">
-              <BookOpen className="h-5 w-5" />
+          <button
+            type="button"
+            onClick={() => {
+              if (activePlatform === 'admin') setActivePlatform('novel');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="flex items-center gap-2.5 shrink-0 text-left"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-tomato-600 to-rose-600 text-white shadow-sm">
+              <Trophy className="h-5 w-5" />
             </div>
             <div>
               <span className="block font-serif text-lg font-bold leading-none tracking-tight text-ink">
-                番茄高分榜
+                口碑榜
               </span>
               <span className="mt-0.5 block text-[11px] text-zinc-500">
-                绝对评分 · 纯口碑排序
+                小说 · 短剧绝对评分
               </span>
             </div>
-          </div>
+          </button>
 
           <div className="relative hidden max-w-sm flex-1 md:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
@@ -395,35 +406,40 @@ export default function App() {
           />
         ) : (
         <>
-        {/* Platform Switcher */}
-        <div className="mb-6 flex items-center gap-2 border-b border-zinc-200/80 pb-3">
-          <button
-            type="button"
-            onClick={() => setActivePlatform('novel')}
-            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
-              activePlatform === 'novel'
-                ? 'bg-tomato-600 text-white shadow-sm'
-                : 'bg-white text-zinc-700 ring-1 ring-inset ring-zinc-200 hover:bg-zinc-50'
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            番茄小说
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActivePlatform('drama');
-              setOnlyBookmarks(false);
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
-              activePlatform === 'drama'
-                ? 'bg-rose-600 text-white shadow-sm'
-                : 'bg-white text-zinc-700 ring-1 ring-inset ring-zinc-200 hover:bg-zinc-50'
-            }`}
-          >
-            <Film className="h-3.5 w-3.5" />
-            红果短剧
-          </button>
+        {/* Primary Channel Switcher (一级频道：小说 / 短剧) */}
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="grid w-full grid-cols-2 rounded-2xl bg-white p-1 ring-1 ring-zinc-200/80 shadow-sm sm:inline-flex sm:w-auto sm:grid-cols-none">
+            <button
+              type="button"
+              onClick={() => setActivePlatform('novel')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-5 py-2 text-sm font-semibold transition ${
+                activePlatform === 'novel'
+                  ? 'bg-ink text-white shadow-sm'
+                  : 'text-zinc-600 hover:bg-zinc-50 hover:text-ink'
+              }`}
+            >
+              <BookOpen className="h-4 w-4" />
+              <span>小说</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActivePlatform('drama');
+                setOnlyBookmarks(false);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-5 py-2 text-sm font-semibold transition ${
+                activePlatform === 'drama'
+                  ? 'bg-ink text-white shadow-sm'
+                  : 'text-zinc-600 hover:bg-zinc-50 hover:text-ink'
+              }`}
+            >
+              <Film className="h-4 w-4" />
+              <span>短剧</span>
+            </button>
+          </div>
+          <p className="hidden text-xs text-zinc-400 sm:block">
+            按绝对用户评分排序 · 同分按评分人数降序
+          </p>
         </div>
 
         {activePlatform === 'drama' ? (
@@ -435,38 +451,65 @@ export default function App() {
           />
         ) : (
         <>
-        {/* Hero */}
-        <section className="flex flex-col justify-between gap-6 pb-8 md:flex-row md:items-end">
-          <div>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-tomato-50 px-3 py-1 text-xs font-medium text-tomato-700 ring-1 ring-inset ring-tomato-100">
-              <Trophy className="h-3.5 w-3.5" />
-              番茄小说 · 绝对用户评分榜
-            </div>
-            <h1 className="mt-3 font-serif text-3xl font-bold tracking-tight text-ink sm:text-4xl">
-              只看评分高低，筛出真正好书
-            </h1>
-            <p className="mt-2 max-w-xl text-sm leading-relaxed text-zinc-500">
-              聚焦番茄小说口碑佳作，默认按<strong>用户评分从高到低</strong>排列（同分按评分人数降序）。支持评分筛选、分类浏览、书单收藏及读者打分。
-            </p>
+        {/* Secondary Provider Switcher (二级厂商) + Compact Stats */}
+        <section className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => setNovelProvider('all')}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                novelProvider === 'all'
+                  ? 'bg-tomato-600 text-white shadow-sm'
+                  : 'bg-white text-zinc-700 ring-1 ring-inset ring-zinc-200 hover:bg-zinc-50'
+              }`}
+            >
+              全部厂商
+            </button>
+            {(novelProviders.length > 0
+              ? novelProviders
+              : [{ id: 'fanqie', name: '番茄小说', count: stats.totalAllCount || stats.totalCount }]
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setNovelProvider(p.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                  novelProvider === p.id
+                    ? 'bg-tomato-600 text-white shadow-sm'
+                    : 'bg-white text-zinc-700 ring-1 ring-inset ring-zinc-200 hover:bg-zinc-50'
+                }`}
+              >
+                <span>{p.name}</span>
+                {p.count > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                      novelProvider === p.id ? 'bg-white/20 text-white' : 'bg-zinc-100 text-zinc-500'
+                    }`}
+                  >
+                    {p.count.toLocaleString()}
+                  </span>
+                )}
+              </button>
+            ))}
           </div>
 
-          <div className="grid grid-cols-3 gap-3 sm:gap-4 shrink-0">
-            <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-zinc-200/70">
-              <p className="text-[11px] text-zinc-400">≥9.0 高分</p>
-              <p className="mt-0.5 font-serif text-xl font-bold text-tomato-600">{stats.totalCount}</p>
-            </div>
-            <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-zinc-200/70">
-              <p className="text-[11px] text-zinc-400">书库总数</p>
-              <p className="mt-0.5 font-serif text-xl font-bold text-ink">
+          <div className="flex shrink-0 items-center gap-3 text-xs text-zinc-500">
+            <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 ring-1 ring-zinc-200/70">
+              <span className="text-zinc-400">≥9.0</span>
+              <strong className="font-serif text-sm text-tomato-600">{stats.totalCount}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 ring-1 ring-zinc-200/70">
+              <span className="text-zinc-400">总数</span>
+              <strong className="font-serif text-sm text-ink">
                 {stats.totalAllCount || stats.totalCount}
-              </p>
-            </div>
-            <div className="rounded-xl bg-white px-4 py-3 ring-1 ring-zinc-200/70">
-              <p className="text-[11px] text-zinc-400">高分均分</p>
-              <p className="mt-0.5 font-serif text-xl font-bold text-emerald-700">
+              </strong>
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 ring-1 ring-zinc-200/70">
+              <span className="text-zinc-400">均分</span>
+              <strong className="font-serif text-sm text-emerald-700">
                 {stats.avgRating ? stats.avgRating.toFixed(2) : '—'}
-              </p>
-            </div>
+              </strong>
+            </span>
           </div>
         </section>
 
@@ -780,6 +823,11 @@ export default function App() {
                             <span>{book.author}</span>
                             <span className="text-zinc-300">·</span>
                             <span>{book.origCategory || book.category}</span>
+                            {novelProvider === 'all' && book.providerName && (
+                              <span className="rounded bg-tomato-50 px-1.5 py-0.5 text-[10px] font-medium text-tomato-700">
+                                {book.providerName}
+                              </span>
+                            )}
                             {book.isPeak && (
                               <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
                                 <Sparkles className="h-2.5 w-2.5" />
@@ -940,7 +988,7 @@ export default function App() {
 
         {/* Footer note */}
         <footer className="mt-10 border-t border-zinc-200/70 pt-6 text-center text-xs leading-relaxed text-zinc-400">
-          <p>番茄高分榜 · 按用户评分排序，数据仅供参考</p>
+          <p>口碑榜 · 小说 / 短剧绝对评分排行榜 · 数据仅供参考</p>
         </footer>
         </>
         )}
