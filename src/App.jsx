@@ -452,8 +452,8 @@ export default function App() {
         ) : (
         <>
         {/* Secondary Provider Switcher (二级厂商) + Compact Stats */}
-        <section className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
+        <section className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setNovelProvider('all')}
