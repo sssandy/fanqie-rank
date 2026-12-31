@@ -316,6 +316,17 @@ app.get('/api/novels', async (req, res) => {
       qidian: '起点中文网',
       qimao: '七猫中文网',
       jjwxc: '晋江文学城',
+      changpei: '长佩文学',
+      faloo: '飞卢小说',
+      zongheng: '纵横中文网',
+      ciweimao: '刺猬猫',
+      wattpad: 'Wattpad',
+      ridibooks: 'Ridibooks',
+      kakaopage: 'KakaoPage',
+      naverseries: 'Naver Series',
+      goodnovel: 'GoodNovel',
+      novelupdates: 'NovelUpdates',
+      scribblehub: 'ScribbleHub',
     };
     const normalizeNovelProvider = (n) => {
       const id = String(n.provider || n.platform || 'fanqie').trim().toLowerCase() || 'fanqie';
