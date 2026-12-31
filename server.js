@@ -30,6 +30,11 @@ const NOVELS_SNAPSHOT = fs.existsSync(novelsSnapshotPath)
   ? JSON.parse(fs.readFileSync(novelsSnapshotPath, 'utf-8'))
   : [];
 
+const dramasSnapshotPath = path.join(__dirname, 'dramas_snapshot.json');
+const DRAMAS_SNAPSHOT = fs.existsSync(dramasSnapshotPath)
+  ? JSON.parse(fs.readFileSync(dramasSnapshotPath, 'utf-8'))
+  : [];
+
 const adminApp = getApps().length
   ? getApps()[0]
   : initializeAdminApp({ projectId: firebaseConfig.projectId });
@@ -211,15 +216,24 @@ async function fetchNovelsFromFirestore() {
 }
 
 async function getAllNovelsCached() {
-  const now = Date.now();
   if (cacheNovels && cacheNovels.length > 0) {
-    if (now - cacheTimestamp < CACHE_TTL_MS) {
-      return cacheNovels;
+    return cacheNovels;
+  }
+  if (fs.existsSync(TMP_NOVELS_CACHE)) {
+    try {
+      const tmpDocs = JSON.parse(fs.readFileSync(TMP_NOVELS_CACHE, 'utf-8'));
+      if (Array.isArray(tmpDocs) && tmpDocs.length > 0) {
+        cacheNovels = tmpDocs;
+        cacheTimestamp = Date.now();
+        return cacheNovels;
+      }
+    } catch {
+      // fall through
     }
-    // Stale-while-revalidate: serve instantly and refresh in background
-    fetchNovelsFromFirestore().catch((err) => {
-      console.warn('Background novels cache refresh failed:', err?.message || err);
-    });
+  }
+  if (NOVELS_SNAPSHOT.length > 0) {
+    cacheNovels = NOVELS_SNAPSHOT;
+    cacheTimestamp = Date.now();
     return cacheNovels;
   }
   return fetchNovelsFromFirestore();
@@ -933,7 +947,12 @@ app.post('/api/novels/:id/reviews', verifyBearerToken, async (req, res) => {
       return res.status(404).json({ error: '未找到该作品' });
     }
 
-    invalidateCache();
+    if (Array.isArray(cacheNovels) && result.novel?.id) {
+      const idx = cacheNovels.findIndex((n) => n.id === result.novel.id);
+      if (idx >= 0) {
+        cacheNovels[idx] = { ...cacheNovels[idx], ...result.novel };
+      }
+    }
     res.json(result);
   } catch (err) {
     console.error('POST /api/novels/:id/reviews error:', err);
@@ -1071,14 +1090,24 @@ async function fetchDramasFromFirestore() {
 }
 
 async function getAllDramasCached() {
-  const now = Date.now();
   if (cacheDramas && cacheDramas.length > 0) {
-    if (now - cacheDramasTimestamp < CACHE_TTL_MS) {
-      return cacheDramas;
+    return cacheDramas;
+  }
+  if (fs.existsSync(TMP_DRAMAS_CACHE)) {
+    try {
+      const tmpDocs = JSON.parse(fs.readFileSync(TMP_DRAMAS_CACHE, 'utf-8'));
+      if (Array.isArray(tmpDocs) && tmpDocs.length > 0) {
+        cacheDramas = tmpDocs;
+        cacheDramasTimestamp = Date.now();
+        return cacheDramas;
+      }
+    } catch {
+      // fall through
     }
-    fetchDramasFromFirestore().catch((err) => {
-      console.warn('Background dramas cache refresh failed:', err?.message || err);
-    });
+  }
+  if (DRAMAS_SNAPSHOT.length > 0) {
+    cacheDramas = DRAMAS_SNAPSHOT.map((d) => normalizeFirestoreDrama(d.id, d));
+    cacheDramasTimestamp = Date.now();
     return cacheDramas;
   }
   return fetchDramasFromFirestore();
@@ -1472,10 +1501,24 @@ app.get('/api/admin/stats', verifyBearerToken, requireOwner, async (_req, res) =
   }
 });
 
-app.post('/api/admin/refresh-cache', verifyBearerToken, requireOwner, (_req, res) => {
-  invalidateCache();
-  invalidateDramaCache();
-  res.json({ ok: true, refreshedAt: new Date().toISOString() });
+app.post('/api/admin/refresh-cache', verifyBearerToken, requireOwner, async (_req, res) => {
+  try {
+    invalidateCache();
+    invalidateDramaCache();
+    const [novels, dramas] = await Promise.all([
+      fetchNovelsFromFirestore(),
+      fetchDramasFromFirestore(),
+    ]);
+    res.json({
+      ok: true,
+      novelsCount: novels.length,
+      dramasCount: dramas.length,
+      refreshedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('POST /api/admin/refresh-cache error:', err);
+    res.status(500).json({ error: '刷新缓存失败，请稍后重试' });
+  }
 });
 
 // Serve built frontend static files with gzip compression & long-term immutable caching for hashed assets

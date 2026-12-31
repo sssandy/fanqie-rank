@@ -14,6 +14,7 @@ __pycache__/
 
 # Data, snapshots, and caches (code only in Git)
 novels_snapshot.json
+dramas_snapshot.json
 hongguo_dramas.json
 fanqie_radar_catalog.json
 seedData.js
